@@ -1,12 +1,12 @@
 # 魔法水桶：本地源码恢复版本
 
-当前版本 `1.2.14.6`，基于 [MiSaKaQAQ/MagicBucket v1.2.13](https://github.com/MiSaKaQAQ/MagicBucket/releases/tag/v1.2.13) 发布包恢复。上游 Git 仓库只有安装索引，没有公开 C# 源码；`src/SrankFlag` 是通过 ILSpy 11.2.0.10050 反编译 DLL 后修复编译问题的代码，不是作者原始工程。原作者信息 `hunhuan` 保留在插件清单中。
+当前版本 `1.2.14.7`，基于 [MiSaKaQAQ/MagicBucket v1.2.13](https://github.com/MiSaKaQAQ/MagicBucket/releases/tag/v1.2.13) 发布包恢复。上游 Git 仓库只有安装索引，没有公开 C# 源码；`src/SrankFlag` 是通过 ILSpy 11.2.0.10050 反编译 DLL 后修复编译问题的代码，不是作者原始工程。原作者信息 `hunhuan` 保留在插件清单中。
 
 ## 切换窗口风格
 
 在主窗或点位图点击「原版窗口」或「原生窗口」，也可以输入 `/水桶 原版` 或 `/水桶 原生`。切换会同时作用于十个窗口，保留已打开的窗口、筛选和展开的 S 怪详情。原版跟随卫月主题，原生版使用游戏窗口组件。首次安装默认原版，已有配置沿用原生版，手动选择后会记住。选择风格不会让窗口在下次登录时自行打开。
 
-## S 怪触发助手（本地开发版）
+## S 怪触发助手
 
 在主窗点「触发助手」或输入 `/水桶 助手`。输入 `/水桶 联机` 可查看连接状态和更改联机设置。窗口跟随角色**实际所在的服务器、地图和分线**，首次登录后可按需打开。
 
@@ -77,7 +77,7 @@
 
 游戏内使用 `/水桶` 或 `/srankflag` 开关主窗口；`/水桶 settings` 打开设置。插件名称为“魔法水桶”，本地加载时在开发插件列表管理。
 
-运行 `./build-release.ps1` 生成 `artifacts/release/v1.2.14.6/SrankFlag.zip` 和 SHA256 校验文件。发布脚本只打包明确列出的程序集、初始狩猎数据和许可证，不包含本地偏好、缓存或订阅设置。正式发布说明见 [release-notes.zh-CN.md](release-notes.zh-CN.md)。
+运行 `./build-release.ps1` 生成 `artifacts/release/v1.2.14.7/SrankFlag.zip` 和 SHA256 校验文件。发布脚本只打包明确列出的程序集、初始狩猎数据和许可证，不包含本地偏好、缓存或订阅设置。正式发布说明见 [release-notes.zh-CN.md](release-notes.zh-CN.md)。
 
 ## 恢复范围
 
