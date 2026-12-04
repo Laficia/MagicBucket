@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+  <PropertyGroup><Nullable>enable</Nullable></PropertyGroup>
+  <ItemGroup><Compile Include="../../src/SrankFlag/SrankFlag/HuntPointProjection.cs" Link="HuntPointProjection.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../../src/SrankFlag/SrankFlag/HuntPointMarkerAtlas.cs" Link="HuntPointMarkerAtlas.cs" /></ItemGroup>
+</Project>

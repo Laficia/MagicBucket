@@ -29,6 +29,8 @@ internal sealed class MainSnapshot
 	internal string Counts = "";
 
 	internal string CurrentWorld = "";
+	internal string SelectedKey = "";
+	internal string ExpandedKey = "";
 
 	internal bool NeedsManualRefresh;
 	internal int HiddenCount;

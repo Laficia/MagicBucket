@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 
 namespace SrankFlag;
 
@@ -14,11 +15,12 @@ internal static class ConditionClock
         _ => "推算范围内暂无窗口"
     };
 
-    internal static string RangeText(double start, double end)
-    {
-        static string Clock(double value) => DateTimeOffset.FromUnixTimeSeconds((long)value).ToOffset(TimeSpan.FromHours(8)).ToString("MM-dd HH:mm:ss");
-        return "北京时间 " + Clock(start) + " — " + Clock(end);
-    }
+    private static DateTimeOffset BeijingTime(double value) =>
+        DateTimeOffset.FromUnixTimeSeconds((long)value).ToOffset(TimeSpan.FromHours(8));
+
+    internal static string RangeText(double start, double end) =>
+        "北京时间 " + BeijingTime(start).ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
+        + " — " + BeijingTime(end).ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
     internal static ConditionTime Evaluate(bool timed, double? start, double? end, double now)
     {

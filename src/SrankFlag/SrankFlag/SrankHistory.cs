@@ -9,7 +9,7 @@ namespace SrankFlag;
 
 internal sealed class SrankHistory
 {
-	internal const int MaxRecords = 500;
+	internal const int MaxRecords = 100;
 
 	internal const int PageSize = 24;
 
@@ -35,17 +35,13 @@ internal sealed class SrankHistory
 
 	internal SrankHistory(string pluginDirectory, Action<string> log)
 	{
-		path = Path.Combine(pluginDirectory, "srank_history.json");
+		path = Path.Combine(pluginDirectory, FileName);
 		this.log = log;
 		Load();
 	}
 
 	internal bool Add(string monster, string server, string map, HistoryEventType type, HistorySource source, double eventTime)
 	{
-		if (monster.Length == 0 || server.Length == 0 || eventTime <= 0.0)
-		{
-			return false;
-		}
 		try
 		{
 			lock (gate)
@@ -104,18 +100,16 @@ internal sealed class SrankHistory
 
 	private bool AddLocked(string monster, string server, string map, HistoryEventType type, HistorySource source, double eventTime)
 	{
-		if (monster.Length == 0 || server.Length == 0 || eventTime <= 0.0)
+		if (string.IsNullOrEmpty(monster) || string.IsNullOrEmpty(server) || !double.IsFinite(eventTime) || eventTime <= 0)
 		{
 			return false;
 		}
-		foreach (HistoryRecord record in records)
+		// An old report may be replayed on every refresh. Avoid rewriting the same full file.
+		if (records.Count == MaxRecords && eventTime <= records[^1].EventTime)
 		{
-			if (!(Math.Abs(record.EventTime - eventTime) > 15.0) && record.EventType == type && record.Source == source && string.Equals(record.MonsterName, monster, StringComparison.Ordinal) && string.Equals(record.ServerName, server, StringComparison.Ordinal))
-			{
-				return false;
-			}
+			return false;
 		}
-		records.Add(new HistoryRecord
+		var record = new HistoryRecord
 		{
 			MonsterName = monster,
 			ServerName = server,
@@ -123,15 +117,25 @@ internal sealed class SrankHistory
 			EventType = type,
 			Source = source,
 			EventTime = eventTime
-		});
-		records.Sort((HistoryRecord a, HistoryRecord b) => b.EventTime.CompareTo(a.EventTime));
-		if (records.Count > 500)
+		};
+		if (IsDuplicate(record))
 		{
-			records.RemoveRange(500, records.Count - 500);
+			return false;
+		}
+		int index = records.FindIndex(existing => existing.EventTime < eventTime);
+		records.Insert(index < 0 ? records.Count : index, record);
+		if (records.Count > MaxRecords)
+		{
+			records.RemoveAt(MaxRecords);
 		}
 		Save();
 		return true;
 	}
+
+	private bool IsDuplicate(HistoryRecord record) =>
+		records.Any(existing => existing.EventType == record.EventType && existing.Source == record.Source
+			&& existing.MonsterName == record.MonsterName && existing.ServerName == record.ServerName
+			&& Math.Abs(existing.EventTime - record.EventTime) <= DedupeSeconds);
 
 	internal HistorySnapshot Snapshot(HistoryFilter filter, int page)
 	{
@@ -160,13 +164,14 @@ internal sealed class SrankHistory
 			}
 			List<HistoryRecord> list = source.ToList();
 			historySnapshot.Total = list.Count;
-			historySnapshot.PageCount = Math.Max(1, (historySnapshot.Total + 24 - 1) / 24);
+			historySnapshot.PageCount = Math.Max(1, (historySnapshot.Total + PageSize - 1) / PageSize);
 			historySnapshot.Page = Math.Clamp(page, 0, historySnapshot.PageCount - 1);
-			foreach (HistoryRecord item in list.Skip(historySnapshot.Page * 24).Take(24))
+			foreach (HistoryRecord item in list.Skip(historySnapshot.Page * PageSize).Take(PageSize))
 			{
 				historySnapshot.Rows.Add(item);
 			}
-			historySnapshot.Status = ((historySnapshot.Total == 0) ? $"共 {historySnapshot.AllTotal} 条 · 当前筛选无记录 · 上限 {500} 条" : $"共 {historySnapshot.AllTotal} 条 · 筛选后 {historySnapshot.Total} 条 · 第 {historySnapshot.Page + 1}/{historySnapshot.PageCount} 页 · 上限 {500} 条");
+			string selection = historySnapshot.Total == 0 ? "当前筛选无记录" : $"筛选后 {historySnapshot.Total} 条 · 第 {historySnapshot.Page + 1}/{historySnapshot.PageCount} 页";
+			historySnapshot.Status = $"共 {historySnapshot.AllTotal} 条 · {selection} · 上限 {MaxRecords} 条";
 			return historySnapshot;
 		}
 	}
@@ -188,40 +193,28 @@ internal sealed class SrankHistory
 			{
 				return;
 			}
-			List<HistoryRecord> list = JsonSerializer.Deserialize<List<HistoryRecord>>(File.ReadAllText(path), JsonOpts);
+			var list = JsonSerializer.Deserialize<List<HistoryRecord?>>(File.ReadAllText(path), JsonOpts);
 			if (list == null)
 			{
 				return;
 			}
-			foreach (HistoryRecord item in list)
+			foreach (var item in list.OfType<HistoryRecord>().OrderByDescending(record => record.EventTime))
 			{
-				if (item != null)
+				if (string.IsNullOrEmpty(item.MonsterName) || string.IsNullOrEmpty(item.ServerName)
+					|| !double.IsFinite(item.EventTime) || item.EventTime <= 0 || IsDuplicate(item))
 				{
-					HistoryRecord historyRecord = item;
-					if (historyRecord.MonsterName == null)
-					{
-						string text = (historyRecord.MonsterName = "");
-					}
-					historyRecord = item;
-					if (historyRecord.ServerName == null)
-					{
-						string text = (historyRecord.ServerName = "");
-					}
-					historyRecord = item;
-					if (historyRecord.MapName == null)
-					{
-						string text = (historyRecord.MapName = "");
-					}
-					if (!(item.EventTime <= 0.0))
-					{
-						records.Add(item);
-					}
+					continue;
+				}
+				item.MapName ??= "";
+				records.Add(item);
+				if (records.Count == MaxRecords)
+				{
+					break;
 				}
 			}
-			records.Sort((HistoryRecord a, HistoryRecord b) => b.EventTime.CompareTo(a.EventTime));
-			if (records.Count > 500)
+			if (!records.SequenceEqual(list))
 			{
-				records.RemoveRange(500, records.Count - 500);
+				Save();
 			}
 		}
 		catch (Exception ex)
@@ -239,9 +232,11 @@ internal sealed class SrankHistory
 
 	private void Save()
 	{
+		string pending = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
 		try
 		{
-			File.WriteAllText(path, JsonSerializer.Serialize(records, JsonOpts));
+			File.WriteAllText(pending, JsonSerializer.Serialize(records, JsonOpts));
+			File.Move(pending, path, overwrite: true);
 		}
 		catch (Exception ex)
 		{
@@ -252,6 +247,12 @@ internal sealed class SrankHistory
 			catch
 			{
 			}
+		}
+		finally
+		{
+			try { File.Delete(pending); }
+			catch (IOException) { }
+			catch (UnauthorizedAccessException) { }
 		}
 	}
 }

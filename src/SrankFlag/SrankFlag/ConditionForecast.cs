@@ -47,8 +47,6 @@ internal static class ConditionForecast
 
 	private const double HorizonWeather = 700000.0;
 
-	private const int DaysAhead = 320;
-
 	private const int MoonEpochOffset = 0;
 
 	private static readonly Dictionary<string, (int Bound, string Name)[]> Zones = new Dictionary<string, (int, string)[]>(StringComparer.Ordinal)
@@ -230,7 +228,8 @@ internal static class ConditionForecast
 	};
 
 	private static readonly Dictionary<string, string> Cache = new Dictionary<string, string>(StringComparer.Ordinal);
-	private static readonly Dictionary<string, (double At, Window? Value)> WindowCache = new(StringComparer.Ordinal);
+	private static readonly Dictionary<(string Hunt, long Day), List<Window>> WindowCache = new();
+	private static readonly Queue<(string Hunt, long Day)> CachedDays = new();
 
 	private static long cacheBucket = long.MinValue;
 
@@ -301,32 +300,96 @@ internal static class ConditionForecast
 
 	public static Window? NextWindow(string en, double now)
 	{
-		if (!Specs.TryGetValue(en, out Spec value))
+		if (!double.IsFinite(now) || !Specs.TryGetValue(en, out Spec value))
 		{
 			return null;
 		}
-		if (WindowCache.TryGetValue(en, out var cached) && now >= cached.At && (cached.Value.HasValue ? now < cached.Value.Value.End : now < cached.At + 20)) return cached.Value;
-		List<Window> list = Windows(value, now);
-		foreach (Window item in list)
+		// One forecast covers every world and instance querying the same real day,
+		// including worlds whose respawn gate opens later than the current time.
+		long day = (long)Math.Floor(now / 86400);
+		var key = (en, day);
+		if (!WindowCache.TryGetValue(key, out var windows))
 		{
-			if (item.Start <= now && now < item.End)
+			double dayStart = day * 86400d;
+			windows = Windows(value, dayStart, dayStart + 86400 + value.Horizon);
+			if (WindowCache.Count == 128) WindowCache.Remove(CachedDays.Dequeue());
+			WindowCache.Add(key, windows);
+			CachedDays.Enqueue(key);
+		}
+		foreach (var window in windows)
+		{
+			if (window.Start >= now + value.Horizon) break;
+			if (window.End > now) return window;
+		}
+		return null;
+	}
+
+	// Bear Tracker's S-rank table calls predictSpawnCondition for precisely these
+	// hunts. Its FATE column is elapsed time since a report, not a countdown.
+	internal static Window? BearWindow(string hunt, double query)
+	{
+		if (!(query >= 0 && query <= 253402271999)) return null;
+		switch (hunt)
+		{
+		case "Mindflayer":
+			// The first new-moon opportunity in Bear ends at 03:00 on day one.
+			// The subsequent three nights run from 17:00 to 03:00 the next day.
+			double month = EtDay * 32;
+			double moon = Math.Floor(query / month) * month;
+			for (int night = 0; night < 4; night++)
 			{
-				WindowCache[en] = (now, item);
-				return item;
+				double midnight = moon + night * EtDay;
+				double end = midnight + 3 * EtHour;
+				if (query < end)
+					return new(night == 0 ? moon : midnight - 7 * EtHour, end, "新月");
 			}
-		}
-		if (list.Count <= 0)
-		{
-			WindowCache[en] = (now, null);
+			return new(moon + month, moon + month + 3 * EtHour, "新月");
+		case "Burfurlur the Canny":
+			// A clear/fair transition at ET 16:00 does not close this opportunity.
+			var first = NextWindow(hunt, query);
+			if (first is { } part && NextWindow(hunt, part.End) is { } next && next.Start == part.End)
+				return part with { End = next.End };
+			return first;
+		case "Laideronnette":
+			// Consecutive rain can be more than the subscription forecast's eight
+			// days away. Two horizons cover the maximum gap of 977 weather periods
+			// in the game's weather sequence over the supported date range.
+			return NextWindow(hunt, query) ?? NextWindow(hunt, query + HorizonWeather);
+		case "Kirlirger the Abhorrent":
+			// At ET midnight the moon/weather sequence repeats every 2^25 lunar
+			// months. Its longest gap between months with a qualifying fog is 37.
+			// Only four weather periods per moon can qualify, even on a long wait.
+			long firstDay = (long)(query / EtDay);
+			firstDay -= firstDay % 32;
+			var weatherRates = Zones["Urqopacha"];
+			for (int offset = 0; offset <= 37; offset++)
+			{
+				for (int day = 0; day < 4; day++)
+				{
+					double start = (firstDay + offset * 32 + day) * EtDay;
+					if (start + WeatherPeriod > query && WeatherAt(weatherRates, start) == "Fog")
+						return new(start, start + WeatherPeriod, "薄雾");
+				}
+			}
+			return null;
+		case "The Garlok":
+		case "Thousand-cast Theda":
+		case "Zona Seeker":
+		case "Croque-Mitaine":
+		case "Croakadile":
+		case "Bonnacon":
+		case "Gandarewa":
+		case "Okina":
+		case "Gamma":
+			return NextWindow(hunt, query);
+		default:
 			return null;
 		}
-		WindowCache[en] = (now, list[0]);
-		return list[0];
 	}
 
 	private static string Build(Spec sp, double now)
 	{
-		List<Window> list = Windows(sp, now);
+		List<Window> list = Windows(sp, now, now + sp.Horizon);
 		string text = ((sp.Label.Length > 0) ? ("（" + sp.Label + "）") : "");
 		if (list.Count == 0)
 		{
@@ -350,28 +413,28 @@ internal static class ConditionForecast
 		return "条件窗口 " + FmtDur(window2.Start - now) + "后 · " + Range(window2.Start, window2.End);
 	}
 
-	private static List<Window> Windows(Spec sp, double now)
+	private static List<Window> Windows(Spec sp, double now, double until)
 	{
 		switch (sp.Kind)
 		{
 		case "weather_hold":
 		case "weather":
-			return WeatherWindows(sp, now);
+			return WeatherWindows(sp, now, until);
 		case "et_window":
-			return EtWindows(sp, now);
+			return EtWindows(sp, now, until);
 		default:
 			return new List<Window>();
 		}
 	}
 
-	private static List<Window> WeatherWindows(Spec sp, double now)
+	private static List<Window> WeatherWindows(Spec sp, double now, double until)
 	{
 		if (!Zones.TryGetValue(sp.Zone, out (int, string)[] value))
 		{
 			return new List<Window>();
 		}
 		int num = (int)(sp.Horizon / 1400.0) + 8;
-		int num2 = num * 2;
+		int num2 = num + (int)((until - now) / WeatherPeriod) + 8;
 		double[] array = new double[num2];
 		bool[] array2 = new bool[num2];
 		double num3 = CurrentPeriodStart(now);
@@ -396,7 +459,7 @@ internal static class ConditionForecast
 			double num5 = array[num4];
 			double num6 = array[j] + 1400.0;
 			double num7 = num5 + sp.Hold;
-			if (num6 > num7 && num6 > now)
+			if (num6 > num7 && num6 > now && num7 < until)
 			{
 				list.Add(new Window(num7, num6, sp.ZoneCn));
 			}
@@ -406,12 +469,12 @@ internal static class ConditionForecast
 		return list;
 	}
 
-	private static List<Window> EtWindows(Spec sp, double now)
+	private static List<Window> EtWindows(Spec sp, double now, double until)
 	{
 		long num = (long)(now / 4200.0);
 		List<Window> list = new List<Window>();
 		int lookback = Math.Max(1, (int)Math.Ceiling(sp.Hours.Select(h => h.To).DefaultIfEmpty(24).Max() / 24));
-		for (long num2 = num - lookback; num2 < num + 320; num2++)
+		for (long num2 = num - lookback; num2 * EtDay < until; num2++)
 		{
 			if (!sp.DayFilter((int)num2))
 			{
@@ -440,7 +503,7 @@ internal static class ConditionForecast
 			}
 		}
 		list.Sort((Window a, Window b) => a.Start.CompareTo(b.Start));
-		return list.Where((Window w) => w.Start < now + sp.Horizon).ToList();
+		return list.Where(w => w.End > now && w.Start < until).ToList();
 	}
 
 	private static IEnumerable<Window> IntersectWeather(double s, double e, (int Bound, string Name)[] rate, string[] weather)

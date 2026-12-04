@@ -77,6 +77,9 @@ foreach (float width in new[] { 384f, 564f, 764f, 1164f, 1964f })
     Check(c.WorldX+c.WorldWidth < c.NameX, "Server/name columns overlap");
     Check(c.NameX+c.NameWidth < c.ProgressX, "Name/timer columns overlap");
     Check(c.ProgressX+c.ProgressWidth+42 <= width+.01f, "Timer column exceeds resized window");
+    var timed = NativeWindowLayout.MainColumns(width, true);
+    Check(timed.NameWidth >= c.NameWidth && timed.ProgressX + timed.ProgressWidth + 42 <= width + .01f,
+        "Timed rows must leave room for the probability and countdown");
     Check(Math.Abs(NativeWindowLayout.HistoryColumns(width).Sum()-width)<.01f, "History columns exceed resized window");
 }
 Console.WriteLine("PASS: strict open/closed filters, countdown boundaries and resized column bounds.");
@@ -117,6 +120,76 @@ using(var data=JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseD
     Check(worlds.Select(ServerColors.ForWorld).Distinct().Count()==worlds.Length,"Different servers share the same color");
 }
 Console.WriteLine($"PASS: {reference.Count} website forecast samples, red/yellow/green boundaries, all {ConditionCatalog.All.Count} hunt definitions and distinct server colors.");
+
+// Captured by running Bear Tracker main.95100519's pure predictSpawnCondition
+// with its weather helpers offline. Each pair is the original condition's start/end.
+const long bearNow = 1794657600;
+var bearRanges = new (string Hunt, long Start, long End)[]
+{
+    ("Laideronnette", 1794752800, 1794753800), ("Mindflayer", 1794777600, 1794778125),
+    ("Thousand-cast Theda", 1794658775, 1794659475), ("Zona Seeker", 1794653000, 1794658600),
+    ("Croque-Mitaine", 1794659125, 1794659650), ("Croakadile", 1794709175, 1794710925),
+    ("The Garlok", 1794656600, 1794660000), ("Bonnacon", 1794657200, 1794657725),
+    ("Gandarewa", 1794658250, 1794658950), ("Okina", 1794708300, 1794725100),
+    ("Gamma", 1794658775, 1794661400), ("Burfurlur the Canny", 1794657550, 1794658600),
+    ("Kirlirger the Abhorrent", 1795588200, 1795589600)
+};
+var forecastRows = new MainConditionWindows(bearNow);
+foreach (var (hunt, start, end) in bearRanges)
+{
+    bool active = bearNow >= start;
+    var timer = forecastRows.BearTimer(hunt, 0);
+    Check(timer.Active == active && timer.Label == HuntWindowDisplay.Countdown((active ? end : start) - bearNow),
+        $"Main countdown diverged from the original Bear timer: {hunt}");
+}
+var supported = bearRanges.Select(row => row.Hunt).ToHashSet();
+foreach (var other in ConditionCatalog.All.Where(entry => !supported.Contains(entry.En)))
+    Check(forecastRows.BearTimer(other.En, 0) is { Label.Length: 0, Active: false },
+        $"The original Bear tracker has no predictive countdown for {other.En}");
+Check(forecastRows.BearTimer("Mindflayer", double.NaN).Label.Length == 0, "An invalid gate produced a plausible time");
+const long moonStart = 1794646175, moonEnd = 1794647925;
+var beforeMoon = new MainConditionWindows(moonStart - 127);
+Check(beforeMoon.BearTimer("Mindflayer", 0) == new MainConditionTimer("00:02:07", false)
+    && beforeMoon.Detail("Mindflayer", 0).Phase == ConditionPhase.Waiting,
+    "The last five minutes must use the waiting color and a second-resolution countdown");
+Check(beforeMoon.BearTimer("Mindflayer", moonStart + 500) == new MainConditionTimer("00:10:27", false),
+    "A late gate did not postpone this world's opportunity");
+Check(new MainConditionWindows(moonStart + 500).BearTimer("Mindflayer", moonStart + 500) == new MainConditionTimer("00:20:50", true),
+    "An open window did not count down to the end in green");
+Check(beforeMoon.BearTimer("Mindflayer", moonEnd).Label != beforeMoon.BearTimer("Mindflayer", 0).Label,
+    "An exclusive end was treated as another world's usable time");
+Check(new MainConditionWindows(1794643726).BearTimer("Mindflayer", 0) == new MainConditionTimer("00:40:49", false),
+    "Bear's first new-moon morning lasted beyond ET 03:00");
+Check(new MainConditionWindows(1794643726).Detail("Mindflayer", 0).Phase == ConditionPhase.Waiting
+    && ConditionForecast.NextWindow("Mindflayer", 1794643726)?.Start <= 1794643726,
+    "Main details and compact timer must share Bear's window, with the subscription forecast staying independent");
+Check(new MainConditionWindows(1794665775).BearTimer("Burfurlur the Canny", 0) == new MainConditionTimer("00:23:20", true),
+    "A clear/fair transition cut a continuous Bear window in two");
+Check(ConditionForecast.BearWindow("Kirlirger the Abhorrent", 1687859641) is { Start: 1689823800, End: 1689825200 },
+    "A confirmed rare fog beyond the subscription horizon vanished from the main list");
+Check(ConditionForecast.BearWindow("Laideronnette", 1611100800) is { Start: 1611859600, End: 1611860600 },
+    "A rare gap between consecutive rains exceeded the subscription horizon");
+var referenceDigest = new System.Text.StringBuilder();
+uint randomSeed = 0xd4335b99;
+for (int sample = 0; sample < 64; sample++)
+{
+    randomSeed = unchecked(randomSeed * 1664525 + 1013904223);
+    long at = 1451606400L + randomSeed % 694310400;
+    var sampleRows = new MainConditionWindows(at);
+    foreach (var (hunt, _, _) in bearRanges)
+    {
+        var timer = sampleRows.BearTimer(hunt, 0);
+        var detail = sampleRows.Detail(hunt, 0);
+        Check(detail.Phase == (timer.Active ? ConditionPhase.Active : ConditionPhase.Waiting)
+            && detail.Timer.EndsWith(timer.Label, StringComparison.Ordinal), $"Row and detail disagree for {hunt} at {at}");
+        referenceDigest.Append($"{hunt}|{at}|{(timer.Active ? 1 : 0)}|{timer.Label}\n");
+    }
+}
+// Digest of the same 832 input/output rows produced offline by Bear main.95100519.
+string digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(referenceDigest.ToString())));
+Check(digest == "09FC86F0115AF91C69A235EECEBF6D9DE834F9CA54F2E956F937ABCC4EC9F6F6",
+    $"Predictive timers differ from Bear's actual frontend across 64 dates: {digest}");
+Console.WriteLine("PASS: 832 original Bear timer comparisons, 34 blank hunts, rare long waits, per-world gates and matching row/details.");
 
 string subscriptionDirectory=Path.Combine(Path.GetTempPath(),"MagicBucket-subscriptions-"+Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(subscriptionDirectory);

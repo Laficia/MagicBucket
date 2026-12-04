@@ -41,7 +41,8 @@ try
     Check(new HuntVisibility(root, _ => warnings++).Hidden.Count == 0 && warnings == 1, "Corrupt settings did not produce a bounded warning");
     File.WriteAllText(Path.Combine(root, "hidden_hunts.json"), JsonSerializer.Serialize(new string?[] { "Safat", null, "", "Safat" }));
     Check(new HuntVisibility(root).Hidden.Count == 1, "Old/invalid entries broke loading");
-    Console.WriteLine($"PASS: {checks} visibility persistence checks (all servers, reload, restore, failed saves, corrupt input).");
+    Plugin.CheckPresentation(Check);
+    Console.WriteLine($"PASS: {checks} visibility persistence and presentation lifecycle checks.");
 }
 finally
 {

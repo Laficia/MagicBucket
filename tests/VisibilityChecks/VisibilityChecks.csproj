@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/SrankFlag/SrankFlag/HuntVisibility.cs" Link="HuntVisibility.cs" />
+    <Compile Include="../../src/SrankFlag/SrankFlag/Plugin.WindowLifecycle.cs" Link="Plugin.WindowLifecycle.cs" />
   </ItemGroup>
 </Project>

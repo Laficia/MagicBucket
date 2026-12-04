@@ -15,7 +15,7 @@ internal static class NativeButtonStyle
         button.LabelNode.TextColorID=50;
         button.LabelNode.RemoveTextFlags(TextFlags.MultiLine);
     }
-    internal static void InitHover(TextButtonNode button) => button.ShowClickableCursor=true;
+    internal static void InitHover(TextButtonNode button) => button.CollisionNode.ShowClickableCursor=true;
     internal static void SetLabel(TextButtonNode button,string? label){label??="";if(button.String.ToString()!=label)button.String=label;}
     internal static void SizePin(TextButtonNode button,float width,float height)
     {width=MathF.Ceiling(width);height=MathF.Ceiling(MathF.Max(26,height));if(button.Width!=width||button.Height!=height)button.Size=new(width,height);}

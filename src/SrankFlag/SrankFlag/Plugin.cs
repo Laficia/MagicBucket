@@ -149,6 +149,8 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 
 	private sealed class UiPrefs
 	{
+		public bool useClassicUi { get; set; }
+		public bool classicWatchPositionLocked { get; set; }
 		public int windowFilterVersion { get; set; }
 		public string dc { get; set; } = "";
 
@@ -181,7 +183,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 
 	private readonly record struct DiscardResult(bool Ok, string Message);
 
-	private readonly record struct WeeEaResult(bool Ok, string Message, List<string> Names);
+	private readonly record struct WeeEaResult(bool Ok, string Message, List<string> Names, int? WeeEaCount = null, int? OtherCount = null);
 
 	private sealed class AutoSettings
 	{
@@ -194,6 +196,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 
 	private sealed class LiveMap
 	{
+		public int version = -1;
 		public int[] ids { get; set; } = Array.Empty<int>();
 
 		public float[][] pts { get; set; } = Array.Empty<float[]>();
@@ -403,7 +406,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 	private static readonly Dictionary<uint, uint> MinionMap = new Dictionary<uint, uint>
 	{
 		{ 1188u, 180u },
-		{ 960u, 423u },
+		{ WeeEaCensus.Territory, WeeEaCensus.CompanionId },
 		{ 816u, 303u },
 		{ 956u, 434u },
 		{ 614u, 215u },
@@ -511,6 +514,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 	private readonly ICommandManager commandManager;
 
 	private readonly IDataManager dataManager;
+	private readonly ITextureProvider huntMapTextureProvider;
 
 	private readonly IFramework framework;
 
@@ -2726,11 +2730,12 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		return $"{timeSpan.Minutes}m{timeSpan.Seconds:00}s";
 	}
 
-	public Plugin(IDalamudPluginInterface pluginInterface, IGameGui gameGui, ICommandManager commandManager, IDataManager dataManager, IFramework framework, IPluginLog log, IChatGui chatGui, IClientState clientState, IObjectTable objectTable, ICondition condition, ITargetManager targets, IGameInventory gameInventory)
+	public Plugin(IDalamudPluginInterface pluginInterface, IGameGui gameGui, ICommandManager commandManager, IDataManager dataManager, IFramework framework, IPluginLog log, IChatGui chatGui, IClientState clientState, IObjectTable objectTable, ICondition condition, ITargetManager targets, IGameInventory gameInventory, IDtrBar dtrBar, ITextureProvider textureProvider)
 	{
 		this.gameGui = gameGui;
 		this.commandManager = commandManager;
 		this.dataManager = dataManager;
+		huntMapTextureProvider = textureProvider;
 		this.framework = framework;
 		this.log = log;
 		this.chatGui = chatGui;
@@ -2783,6 +2788,8 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		LoadAutoSettings();
 		RefreshUnlockedMinions();
 		LoadSrankData();
+		InitSpawnAssist();
+		InitSpawnAssistAlerts(dtrBar);
 		lastBearFetch = DateTime.UtcNow - BearInterval;
 		this.framework.Update += Framework_OnUpdate;
 		this.clientState.Login += ClientState_OnLogin;
@@ -2818,6 +2825,11 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		commandManager.RemoveHandler("/srankflag");
 		commandManager.RemoveHandler("/水桶");
 		framework.Update -= Framework_OnUpdate;
+		pi.ActivePluginsChanged -= OnAssistPluginsChanged;
+		counterService?.Dispose();
+		StopAssistRelay();
+		assistRelay.Dispose();
+		DisposeSpawnAssistAlerts();
 		clientState.Login -= ClientState_OnLogin;
 		clientState.Logout -= ClientState_OnLogout;
 		uiBuilder.Draw -= DrawMainWindow;
@@ -2868,6 +2880,22 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		}
 		switch (array[0].ToLowerInvariant())
 		{
+		case "助手":
+		case "assist":
+			ToggleSpawnAssist();
+			break;
+		case "联机":
+			CancelPendingWindowClose();
+			spawnAssistOpen = true;
+			assistTab = 4;
+			nextAssistWindow = 0;
+			break;
+		case "点位":
+			CancelPendingWindowClose();
+			spawnAssistOpen = true;
+			assistTab = 1;
+			nextAssistWindow = 0;
+			break;
 		case "dc":
 			if(array.Length==2&&srankData?.dcs.Any(dc=>dc.dc==array[1])==true)SelectDc(array[1]);
 			else Print("用法：/水桶 dc <豆豆柴|莫古力|猫小胖|陆行鸟>");
@@ -2884,14 +2912,14 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			var detailRow = BuildMainSnapshot().Hunts.FirstOrDefault(row => query.Length == 0 || row.Cn.Contains(query, StringComparison.OrdinalIgnoreCase) || row.En.Contains(query, StringComparison.OrdinalIgnoreCase));
 			if (detailRow == null) { Print("当前筛选中没有匹配的 S 怪。"); break; }
 			mainWindowOpen = true;
-			nativeHud?.ShowMainDetails(detailRow.Key);
+			FocusMainDetail(detailRow.Key);
 			ApplyMainWindowNow();
 			break;
 		case "size":
-			if (array.Length == 4 && int.TryParse(array[2], out int width) && int.TryParse(array[3], out int height) && width > 0 && height > 0 && nativeHud?.ResizeWindow(array[1], width, height) == true)
+			if (array.Length == 4 && int.TryParse(array[2], out int width) && int.TryParse(array[3], out int height) && width > 0 && height > 0 && ResizeBucketWindow(array[1], width, height))
 				Print($"窗口尺寸已保存：{array[1]} · {width}×{height}");
 			else
-				Print("用法：/水桶 size <main|auto|hud|settings|history|conditions|watch|hidden> <宽度> <高度>；也可拖动右下角调整。");
+				Print("用法：/水桶 size <main|map|assist|auto|hud|settings|history|conditions|watch|hidden> <宽度> <高度>；也可拖动右下角调整。");
 			break;
 		case "history":
 			historyWindowOpen = !historyWindowOpen;
@@ -3013,11 +3041,8 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			Print(DiscardTrigger().Message);
 			break;
 		case "weea":
-		{
-			WeeEaResult weeEaResult = QueryWeeEa();
-			Print(weeEaResult.Ok ? ($"小异亚附近 {weeEaResult.Names.Count} 人：" + string.Join("、", weeEaResult.Names)) : weeEaResult.Message);
+			PrintWeeEa();
 			break;
-		}
 		case "nav":
 		{
 			float result4;
@@ -3086,9 +3111,12 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			ApplyMainWindowNow();
 			break;
 		case "legacy":
+		case "原版":
+		case "native":
+		case "原生":
+			SetClassicUi(array[0].Equals("legacy", StringComparison.OrdinalIgnoreCase) || array[0] == "原版");
 			mainWindowOpen = true;
 			ApplyMainWindowNow();
-			Print("旧 ImGui 完整版已移除；已打开原生主窗。");
 			break;
 		case "mount":
 			MountUpThen(() =>
@@ -6209,33 +6237,39 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		return list;
 	}
 
-	private WeeEaResult QueryWeeEa()
+	private void PrintWeeEa()
+	{
+		var result = QueryWeeEa(includeOwners: true);
+		Print(result.Names.Count == 0 ? result.Message : result.Message + "。已识别主人：" + string.Join("、", result.Names));
+	}
+
+	private WeeEaResult QueryWeeEa(bool includeOwners)
 	{
 		uint territoryType = clientState.TerritoryType;
-		if (territoryType != 960)
+		if (territoryType != WeeEaCensus.Territory)
+			return new(false, $"当前不在小异亚地图（territory {territoryType}，需在 960）", []);
+		if (!clientState.IsLoggedIn || IsZoning() || objectTable.LocalPlayer is not { } local)
+			return new(false, "等待本地玩家落地", []);
+
+		var census = new WeeEaCensus(local.Position, includeOwners);
+		Dictionary<uint, IPlayerCharacter>? players = includeOwners ? [] : null;
+		foreach (var obj in objectTable)
 		{
-			return new WeeEaResult(Ok: false, $"当前不在小异亚地图（territory {territoryType}，需在 960）", new List<string>());
-		}
-		List<string> list = new List<string>();
-		IPlayerCharacter localPlayer = objectTable.LocalPlayer;
-		if (localPlayer == null)
-		{
-			return new WeeEaResult(Ok: false, "找不到本地玩家", list);
-		}
-		Vector3 position = localPlayer.Position;
-		foreach (IGameObject obj in objectTable)
-		{
-			if (obj != null && obj.ObjectKind == Dalamud.Game.ClientState.Objects.Enums.ObjectKind.Companion && !(obj.Name.TextValue != "小异亚"))
+			if (obj == null || obj.Address == 0) continue;
+			if (obj.ObjectKind == Dalamud.Game.ClientState.Objects.Enums.ObjectKind.Companion)
 			{
-				float num = obj.Position.X - position.X;
-				float num2 = obj.Position.Z - position.Z;
-				if (!(Math.Sqrt(num * num + num2 * num2) > 10.0) && objectTable.FirstOrDefault((IGameObject o) => o is IPlayerCharacter playerCharacter2 && playerCharacter2.EntityId == obj.OwnerId) is IPlayerCharacter playerCharacter)
-				{
-					list.Add($"{playerCharacter.Name.TextValue}@{playerCharacter.HomeWorld.Value.Name}");
-				}
+				uint id = obj.BaseId;
+				census.Observe(obj.Position, id, id == 0 ? obj.Name.TextValue : null, includeOwners ? obj.OwnerId : 0);
 			}
+			else if (players != null && obj is IPlayerCharacter player) players[player.EntityId] = player;
 		}
-		return new WeeEaResult(Ok: true, $"找到 {list.Count} 个小异亚", list);
+		List<string> names = players == null ? [] : census.KnownOwners(id =>
+		{
+			if (!players.TryGetValue(id, out var owner) || owner.Name.TextValue is not { Length: > 0 } name) return null;
+			string? world = owner.HomeWorld.ValueNullable?.Name.ExtractText();
+			return string.IsNullOrEmpty(world) ? name : $"{name}@{world}";
+		});
+		return new(true, $"附近 10 米 · 小异亚 {census.WeeEaCount} 只 · 其他随从 {census.OtherCount} 只", names, census.WeeEaCount, census.OtherCount);
 	}
 
 	private FlagResult NavTo(string mapName, float x, float y, string world = "", string huntCn = "")
@@ -6406,6 +6440,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			MaybeRefreshRestart(force: false);
 			TickTriggeredGuard();
 			TickTriggeredSweep();
+			TickSpawnServices();
 			TickNativeHud();
 		}
 		catch
@@ -6484,9 +6519,22 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 
 	private void TickNativeHud()
 	{
-		if (!NativeWindowsReady()) return;
+		classicWindowsReady = NativeWindowsReady();
+		if (!classicWindowsReady) return;
+		if (nativeHud?.ApplyPresentationMode(ClassicUi) == false)
+		{
+			classicWindowsReady = false;
+			return;
+		}
+		if (ClassicUi)
+		{
+			TickHuntPointMapWindow();
+			return;
+		}
 		TickConditionUi();
 		TickHiddenHuntUi();
+		TickSpawnAssistWindow();
+		TickHuntPointMapWindow();
 		NativeHudRuntime nativeHudRuntime = nativeHud;
 		if (nativeHudRuntime == null)
 		{
@@ -6726,6 +6774,8 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 	{
 		return new MainActions
 		{
+			OpenClassic = () => SetClassicUi(true),
+			SelectRow = key => mainSelectedKey = key,
 			OpenConditions = ToggleConditions,
 			Search = (string t) =>
 			{
@@ -6778,6 +6828,8 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 				ApplyHistoryWindowNow();
 			},
 			OpenHidden = ToggleHiddenHunts,
+			OpenSpawnAssist = ToggleSpawnAssist,
+			ViewPointMap = OpenHuntDetailMap,
 			OpenWatch = OpenConditionFloating,
 			ToggleHuntFilter = ToggleHuntFilter,
 			ToggleWatch = ToggleWatchHunt,
@@ -6896,7 +6948,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 
 	private MainSnapshot BuildMainSnapshot()
 	{
-		MainSnapshot mainSnapshot = new MainSnapshot();
+		MainSnapshot mainSnapshot = new MainSnapshot { SelectedKey = mainSelectedKey, ExpandedKey = mainExpandedKey };
 		SnapshotData snapshotData = srankData?.data;
 		mainSnapshot.Ready = snapshotData != null;
 		mainSnapshot.DataError = ((dataError.Length > 0) ? dataError : "未知原因");
@@ -6964,7 +7016,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			["over"] = 2,
 			["unknown"] = 3
 		};
-		List<(HuntData, string, string, double, double)> list3 = new List<(HuntData, string, string, double, double)>();
+		var list3 = new List<(HuntData h, string world, string st, double eta, double pct, double gateOpensAt)>();
 		HuntData[] hunts = snapshotData.hunts;
 		foreach (HuntData huntData in hunts)
 		{
@@ -7003,10 +7055,10 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 				double cdH = num6;
 				double winH = ((num5 != 0 && huntData.mt.Length >= 2) ? huntData.mt[1] : huntData.win);
 				(string, double, double) tuple2 = Calc(lastDeath, num3, cdH, winH);
-				list3.Add((huntData, worldDeath.world, tuple2.Item1, tuple2.Item2, tuple2.Item3));
+				list3.Add((huntData, worldDeath.world, tuple2.Item1, tuple2.Item2, tuple2.Item3, HuntWindowDisplay.OpenAt(lastDeath, cdH)));
 			}
 		}
-		list3.Sort(((HuntData h, string world, string st, double eta, double pct) a, (HuntData h, string world, string st, double eta, double pct) b) =>
+		list3.Sort((a, b) =>
 		{
 			int num8 = pri.GetValueOrDefault(a.st, 3) - pri.GetValueOrDefault(b.st, 3);
 			if (num8 != 0)
@@ -7016,17 +7068,18 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			num8 = a.eta.CompareTo(b.eta);
 			return (num8 == 0) ? string.CompareOrdinal(a.h.cn, b.h.cn) : num8;
 		});
-		List<(HuntData, string, string, double, double)> list4 = list3.Where(r => HuntWindowDisplay.Includes(r.Item3, onlyOpen)).ToList();
-		int value = Enumerable.Count(list3, ((HuntData h, string world, string st, double eta, double pct) r) => r.st == "open");
+		var list4 = list3.Where(r => HuntWindowDisplay.Includes(r.st, onlyOpen)).ToList();
+		var conditions = new MainConditionWindows(num3);
 		mainSnapshot.Counts = $"{worldFilter.Count}服 · {(onlyOpen ? "已开闸" : "未开闸")}{list4.Count}条";
 		foreach (var item8 in list4)
 		{
-			HuntData item = item8.Item1;
-			string item2 = item8.Item2;
-			string item3 = item8.Item3;
-			double item4 = item8.Item4;
-			double item5 = item8.Item5;
+			HuntData item = item8.h;
+			string item2 = item8.world;
+			string item3 = item8.st;
+			double item4 = item8.eta;
+			double item5 = item8.pct;
 			string text = item.en + "\u0001" + item2;
+			var timer = conditions.BearTimer(item.en, item8.gateOpensAt);
 			MainHuntRow mainHuntRow = new MainHuntRow
 			{
 				Key = text,
@@ -7041,6 +7094,8 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 				Eta = ((item3 == "open") ? "可踩" : ((item3 == "cd") ? (Dur(item4) + "后") : "已过窗")),
 				BestWorld = item2,
 				RowLabel = item.cn,
+				ConditionWindowLabel = timer.Label,
+				ConditionWindowActive = timer.Active,
 				HasSpecial = HuntPreps.ContainsKey(item.cn),
 				Triggered = IsTriggered(item.en, item2),
 				ProgressLabel = Dots(item5, item3) + "  " + ((item3 == "unknown") ? "—" : (Math.Round(item5) + "%")),
@@ -7051,7 +7106,12 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			bool flag = DiscardMaps.ContainsKey(item.map);
 			if (text == mainExpandedKey)
 			{
+				var condition = conditions.Detail(item.en, item8.gateOpensAt);
+				mainHuntRow.ConditionPhase = condition.Phase;
+				mainHuntRow.Condition = condition.Timer;
+				mainHuntRow.ConditionRange = condition.Range;
 				mainHuntRow.Expanded = true;
+				mainHuntRow.HasPointMap = srankData?.points.ContainsKey(item.en) == true || liveMaps.ContainsKey(item.en);
 				List<Pt> list5 = GreensFor(item, item2);
 				ref string primaryLabel = ref mainHuntRow.PrimaryLabel;
 				string text2;
@@ -7079,13 +7139,6 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 					text3 = (NoPointHunts.Contains(item.cn) ? "触发与点位无关 · 到大水晶等刷新" : "");
 				}
 				pointsHint = text3;
-				bool timed = ConditionForecast.HasSpec(item.en);
-				var conditionWindow = timed ? ConditionForecast.NextWindow(item.en, num3) : null;
-				var conditionTime = ConditionClock.Evaluate(timed, conditionWindow?.Start, conditionWindow?.End, num3);
-				mainHuntRow.Condition = ConditionClock.TimerText(conditionTime);
-				mainHuntRow.ConditionPhase = conditionTime.Phase;
-				if (conditionWindow.HasValue)
-					mainHuntRow.ConditionRange = ConditionClock.RangeText(conditionWindow.Value.Start, conditionWindow.Value.End);
 				if (item.tips.Length != 0)
 				{
 					mainHuntRow.Tips = Trunc(string.Join(" / ", item.tips.Take(2)), 48);
@@ -7324,9 +7377,10 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		{
 			return;
 		}
+		if (objectTable.LocalPlayer is not { } owner) return;
 		foreach (IGameObject item in objectTable)
 		{
-			if (item is ICharacter { ObjectKind: Dalamud.Game.ClientState.Objects.Enums.ObjectKind.Companion } character)
+			if (item is ICharacter { ObjectKind: Dalamud.Game.ClientState.Objects.Enums.ObjectKind.Companion } character && character.OwnerId == owner.EntityId)
 			{
 				if (character.BaseId == value)
 				{
@@ -7362,35 +7416,20 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		return $"随从 {value} 当前不可用（冷却/条件不满足）。";
 	}
 
-	private void TryAutoLeave()
+	private unsafe void TryAutoLeave()
 	{
-		if (!(DateTime.Now - lastLeaveTry <= TimeSpan.FromSeconds(1L)) && !IsInParty() && condition[ConditionFlag.BoundByDuty])
-		{
-			lastLeaveTry = DateTime.Now;
-			DoLeaveDuty();
-		}
-	}
-
-	private unsafe static bool IsInParty()
-	{
-		try
-		{
-			GroupManager* ptr = GroupManager.Instance();
-			return ptr != null && ptr->MainGroup.MemberCount > 0;
-		}
-		catch
-		{
-			return false;
-		}
-	}
-
-	private void DoLeaveDuty()
-	{
-		if (EventFramework.CanLeaveCurrentContent())
-		{
-			EventFramework.LeaveCurrentContent(forced: true);
-			Print("独身自动退本：已退出当前副本。");
-		}
+		uint territory = clientState.TerritoryType;
+		if (territory != AutoLeaveRule.Territory || DateTime.UtcNow - lastLeaveTry < TimeSpan.FromSeconds(1)) return;
+		lastLeaveTry = DateTime.UtcNow;
+		var finder = ContentsFinder.Instance();
+		var group = GroupManager.Instance();
+		var game = GameMain.Instance();
+		if (game == null || group == null || finder == null ||
+		    !AutoLeaveRule.Allows(territory, game->CurrentContentFinderConditionId, CurrentJobId(), group->MainGroup.MemberCount,
+		        finder->QueueInfo.PoppedContentIsUnrestrictedParty, condition[ConditionFlag.BoundByDuty], IsZoning())) return;
+		if (!EventFramework.CanLeaveCurrentContent()) return;
+		EventFramework.LeaveCurrentContent(forced: true);
+		Print("青魔自动退本：已请求退出单人解限的火神讨伐战。");
 	}
 
 	private void InitFontAtlasIfNeeded()
@@ -7757,6 +7796,11 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 	private void DrawMainWindow()
 	{
 		TrackFilterChanges();
+		if (!ClassicUi || !classicWindowsReady || !clientState.IsLoggedIn) return;
+		DrawClassicMain();
+		if (ClassicUi) DrawClassicAuxiliary();
+		if (ClassicUi) DrawClassicSubscriptions();
+		if (ClassicUi) DrawClassicHuntPointMap();
 	}
 
 	private ISharedImmediateTexture? MiniIcon()
@@ -8190,7 +8234,8 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		prefsLoaded = true;
 		try
 		{
-			string path = Path.Combine(pluginDirectory, "prefs.json");
+			string path = Path.Combine(pi.GetPluginConfigDirectory(), "prefs.json");
+			if (!File.Exists(path)) path = Path.Combine(pluginDirectory, "prefs.json");
 			if (File.Exists(path))
 			{
 				UiPrefs uiPrefs = JsonSerializer.Deserialize<UiPrefs>(File.ReadAllText(path));
@@ -8204,6 +8249,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 					Dictionary<string, DcFilter> dictionary = (uiPrefs2.byDc = new Dictionary<string, DcFilter>(StringComparer.Ordinal));
 				}
 			}
+			else prefs.useClassicUi = true;
 		}
 		catch (Exception ex)
 		{
@@ -8222,10 +8268,13 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		{
 			CaptureFilter();
 			filterDirtyAt = DateTime.MinValue;
-			File.WriteAllText(Path.Combine(pluginDirectory, "prefs.json"), JsonSerializer.Serialize(prefs, new JsonSerializerOptions
+			string path = Path.Combine(pi.GetPluginConfigDirectory(), "prefs.json");
+			Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+			File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(prefs, new JsonSerializerOptions
 			{
 				WriteIndented = true
 			}));
+			File.Move(path + ".tmp", path, true);
 		}
 		catch (Exception ex)
 		{
@@ -8540,6 +8589,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			string err = null;
 			Dictionary<string, LiveMap> maps = new Dictionary<string, LiveMap>(StringComparer.Ordinal);
 			Dictionary<string, Dictionary<int, char>> states = new Dictionary<string, Dictionary<int, char>>(StringComparer.Ordinal);
+			var observations = new Dictionary<(string World, string Hunt, uint Line), PointMapObservation>();
 			double updated = 0.0;
 			try
 			{
@@ -8552,6 +8602,8 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 					foreach (JsonProperty item in value.EnumerateObject())
 					{
 						LiveMap liveMap = new LiveMap();
+						if (item.Value.TryGetProperty("version", out var version) && version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out var geometryVersion))
+							liveMap.version = geometryVersion;
 						if (item.Value.TryGetProperty("pointIds", out var value2))
 						{
 							liveMap.ids = ReadInts(value2);
@@ -8598,6 +8650,9 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 									}
 								}
 								states[text + "|" + text2 + "|" + num] = dictionary;
+								if (SpawnMapPoints.SiteInstance(item2, text2) is { } line && maps.TryGetValue(text2, out var geometry) &&
+									SpawnMapPoints.ParseObservation(item2, text, text2, line, geometry.version, geometry.ids) is { } observation)
+									observations[(text, text2, line)] = observation;
 							}
 						}
 					}
@@ -8626,6 +8681,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 						liveMaps[item4.Key] = item4.Value;
 					}
 					liveStates.Clear();
+					pointMapObservations = observations;
 					foreach (KeyValuePair<string, Dictionary<int, char>> item5 in states)
 					{
 						liveStates[item5.Key] = item5.Value;
@@ -10524,8 +10580,12 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 				}
 				if (text2.StartsWith("/weeEa", StringComparison.OrdinalIgnoreCase))
 				{
-					WeeEaResult weeEaResult = QueryWeeEa();
-					await WriteAsync(stream, 200, Json(weeEaResult.Ok, weeEaResult.Message, 0u, 0u, 0f, 0f, weeEaResult.Names));
+					var result = await framework.RunOnFrameworkThread(() => QueryWeeEa(includeOwners: true));
+					await WriteAsync(stream, 200, JsonSerializer.Serialize(new
+					{
+						ok = result.Ok, message = result.Message, territory = 0u, mapId = 0u, x = 0f, y = 0f,
+						names = result.Names, weeEaCount = result.WeeEaCount, otherCompanionCount = result.OtherCount
+					}));
 					return;
 				}
 				if (text2.StartsWith("/nav", StringComparison.OrdinalIgnoreCase))

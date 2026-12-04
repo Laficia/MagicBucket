@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/SrankFlag/SrankFlag/SpawnRelayClient.cs" Link="SpawnRelayClient.cs" />
+    <Compile Include="../../src/SrankFlag/SrankFlag/SpawnRelayProtocol.cs" Link="SpawnRelayProtocol.cs" />
+  </ItemGroup>
+</Project>

@@ -16,6 +16,7 @@ internal sealed class ThemedTextNode : TextNode
     private uint fittedFont;
     private bool fittedWrap;
     internal Vector4? NativeTextOverride { get; set; }
+    internal bool UseFitTooltip { get; init; } = true;
 
     public new ReadOnlySeString String
     {
@@ -40,7 +41,7 @@ internal sealed class ThemedTextNode : TextNode
         FontSize = maxFont;
         while (!wrap && FontSize > 10 && GetTextDrawSize(false).X > width) FontSize--;
         if (wrap) AddTextFlags(TextFlags.MultiLine); else RemoveTextFlags(TextFlags.MultiLine);
-        TextTooltip = fullText;
+        if (UseFitTooltip) TextTooltip = fullText;
         if (GetTextDrawSize(false).X <= width) { Height = MathF.Max(FontSize+7, GetTextDrawSize(false).Y+4); return; }
         var result = new StringBuilder();
         string line = "";
@@ -55,7 +56,7 @@ internal sealed class ThemedTextNode : TextNode
                 {
                     while (line.Length > 0 && GetTextDrawSize(line + "…", false).X > width)
                         line = line[..(line.Length - (line.Length >= 2 && char.IsSurrogatePair(line, line.Length - 2) ? 2 : 1))];
-                    base.String = line + "…"; TextTooltip = fullText; Height = FontSize + 7; return;
+                    base.String = line + "…"; Height = FontSize + 7; return;
                 }
                 result.Append(line).Append('\n'); line = ""; lines++;
             }

@@ -20,6 +20,9 @@ internal static class NativeTheme
         _ => Text
     };
 
+    internal static Vector4 MainCountdownColor(bool active) =>
+        ConditionColor(active ? ConditionPhase.Active : ConditionPhase.Waiting);
+
     // Called on the framework thread only, after KTK initialization completes.
     internal static unsafe void RefreshIfChanged(Action<string> log)
     {

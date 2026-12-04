@@ -49,3 +49,12 @@ Check(Read(sameZoneSuccess, 6.5) == TeleportArrivalState.Arrived, "Actual same-z
 var invalid = new TeleportArrivalGate(World, 0, false);
 Check(Read(invalid, 1, territory: 0) == TeleportArrivalState.Waiting, "Unknown territory counted as arrival");
 Console.WriteLine($"PASS: {checks} travel regressions (stalled, wrong world/map, loading, canceled cast, same-zone arrival, timeout).");
+bool Leaves(uint territory = 1045, uint duty = 56, uint job = 36, int members = 0, bool unrestricted = true,
+    bool bound = true, bool zoning = false) => AutoLeaveRule.Allows(territory, duty, job, members, unrestricted, bound, zoning);
+Check(Leaves(), "Solo unrestricted BLU in normal Ifrit should leave");
+Check(!Leaves(territory: 292) && !Leaves(duty: 0), "Wrong territory or duty");
+Check(!Leaves(job: 35) && !Leaves(job: 0), "Unknown and non-BLU jobs");
+Check(!Leaves(members: 1) && !Leaves(members: -1), "Grouped or unknown party");
+Check(!Leaves(unrestricted: false), "Unrestricted entry flag missing");
+Check(!Leaves(bound: false) && !Leaves(zoning: true), "Outside or transitioning duty");
+Console.WriteLine("PASS: 6 automatic duty-exit checks.");

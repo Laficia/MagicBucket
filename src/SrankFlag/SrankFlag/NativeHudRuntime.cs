@@ -2,6 +2,7 @@ using System;
 using System.Numerics;
 using System.Threading.Tasks;
 using Dalamud.Plugin;
+using Dalamud.Plugin.Services;
 using KamiToolKit;
 using KamiToolKit.BaseTypes;
 
@@ -43,6 +44,8 @@ internal sealed class NativeHudRuntime
 	private readonly ConditionActions conditionFloatingActions;
 	private DateTime lastConditionFloatingSyncUtc;
 	private HiddenHuntWindow? hiddenHuntWindow;
+	private SpawnAssistWindow? spawnAssistWindow;
+	private HuntPointMapWindow? huntPointMapWindow;
 	private readonly HiddenHuntActions hiddenHuntActions;
 	private DateTime lastHiddenHuntsSyncUtc = DateTime.MinValue;
 	private readonly ConditionActions conditionActions;
@@ -59,6 +62,46 @@ internal sealed class NativeHudRuntime
 	private bool historyFailed;
 
 	private bool disposed;
+	internal bool BlockOpen { get; set; }
+	internal bool Unavailable => failed;
+	private bool classicWindowsHidden;
+
+	private long nextCloseRetry;
+	internal bool ApplyPresentationMode(bool classic)
+	{
+		BlockOpen = classic;
+		if (classicWindowsHidden == classic) return true;
+		if (!classic)
+		{
+			classicWindowsHidden = false;
+			ReviveAfterError();
+			return true;
+		}
+		long now = Environment.TickCount64;
+		if (now < nextCloseRetry) return false;
+		bool finished = true;
+		foreach (var addon in new NativeAddon?[] { mainWindow, settingsWindow, historyWindow, window, autoWindow, conditionWindow, conditionFloating, hiddenHuntWindow, spawnAssistWindow, huntPointMapWindow })
+		{
+			try
+			{
+				if (addon?.IsOpen != true) continue;
+				SuppressClose(addon);
+				if (addon.IsOpen) finished = false;
+			}
+			catch (Exception ex)
+			{
+				finished = false;
+				if ((DateTime.UtcNow - lastTickErrorLogUtc).TotalSeconds >= 5)
+				{
+					lastTickErrorLogUtc = DateTime.UtcNow;
+					log("[原生UI] 窗口切换时关闭失败，将重试：" + ex.Message);
+				}
+			}
+		}
+		classicWindowsHidden = finished;
+		nextCloseRetry = finished ? 0 : now + 250;
+		return finished;
+	}
 
 	private DateTime lastSyncUtc = DateTime.MinValue;
 
@@ -135,7 +178,7 @@ internal sealed class NativeHudRuntime
 		if (task.IsFaulted)
 		{
 			failed = true;
-			log($"[原生UI] 初始化异常，全部回退（无 ImGui 兜底）：{task.Exception}");
+			log($"[原生UI] 初始化失败，改用原版窗口：{task.Exception}");
 			return false;
 		}
 		return true;
@@ -155,7 +198,7 @@ internal sealed class NativeHudRuntime
 		catch (Exception ex)
 		{
 			failed = true;
-			log("[原生HUD] KTK 初始化失败，回退（无 ImGui 兜底）：" + ex.Message);
+			log("[原生HUD] KamiToolKit 初始化失败，改用原版窗口：" + ex.Message);
 		}
 	}
 
@@ -346,6 +389,8 @@ internal sealed class NativeHudRuntime
 			"conditions" => conditionWindow,
 			"watch" => conditionFloating,
 			"hidden" => hiddenHuntWindow,
+			"map" => huntPointMapWindow,
+			"assist" => spawnAssistWindow,
 			_ => null
 		};
 		if (target == null) return false;
@@ -406,7 +451,7 @@ internal sealed class NativeHudRuntime
 
 	private void ForceOne(NativeAddon? w, bool open, string name, Action resetThrottle)
 	{
-		if (w == null || disposed)
+		if (w == null || disposed || (open && BlockOpen))
 		{
 			return;
 		}
@@ -428,7 +473,7 @@ internal sealed class NativeHudRuntime
 			try
 			{
 				SuppressClose(w);
-				w.Open();
+				if (open && !BlockOpen) w.Open();
 			}
 			catch (Exception ex2)
 			{
@@ -439,6 +484,14 @@ internal sealed class NativeHudRuntime
 
 	private static void SuppressClose(NativeAddon w)
 	{
+		if (w is HuntPointMapWindow map) { map.CloseSilently(); return; }
+		if (w is SpawnAssistWindow assistant) { assistant.CloseSilently(); return; }
+		if (w is HiddenHuntWindow hidden)
+		{
+			hidden.SuppressClosed = true;
+			try { hidden.Close(); } finally { hidden.SuppressClosed = false; }
+			return;
+		}
 		if(w is ConditionWindow conditions)
 		{
 			conditions.SuppressClosed=true;
@@ -720,6 +773,52 @@ internal sealed class NativeHudRuntime
 		}
 	}
 
+	internal void TickSpawnAssist(bool open, Action closed, Action<int> tab, Func<AssistBoard> build)
+	{
+		if (disposed || failed || !InitReady() || (!open && spawnAssistWindow == null)) return;
+		try
+		{
+			spawnAssistWindow ??= new SpawnAssistWindow(closed, tab)
+			{
+				InternalName = "MagicBucketSpawnAssist", Title = "魔法水桶 · S 怪触发助手", Size = new Vector2(520, 480)
+			};
+			if (open && !spawnAssistWindow.IsOpen) spawnAssistWindow.Open();
+			else if (!open && spawnAssistWindow.IsOpen) spawnAssistWindow.CloseSilently();
+			if (open && spawnAssistWindow.IsOpen) spawnAssistWindow.Apply(build());
+		}
+		catch (Exception ex)
+		{
+			if ((DateTime.UtcNow - lastTickErrorLogUtc).TotalSeconds < 5) return;
+			lastTickErrorLogUtc = DateTime.UtcNow;
+			log("[原生UI] 触发助手刷新失败：" + ex.Message);
+		}
+	}
+
+	internal void TickHuntPointMap(HuntPointMapBoard? huntMapBoard, ITextureProvider textures, Action<SpawnMapPoint> flag, Action closed, Action cycleLine, Action refreshPoints, Action toggleHistory)
+	{
+		if (disposed || failed || (huntMapBoard == null && huntPointMapWindow == null) || !InitReady()) return;
+		try
+		{
+			if (huntMapBoard == null)
+			{
+				if (huntPointMapWindow?.IsOpen == true) huntPointMapWindow.CloseSilently();
+				return;
+			}
+			huntPointMapWindow ??= new HuntPointMapWindow(closed, flag, textures, log, cycleLine, mainActions.OpenClassic, refreshPoints, toggleHistory)
+			{
+				InternalName = "MagicBucketHuntPointMap", Title = "魔法水桶 · S 怪点位图", Size = new Vector2(530, 590)
+			};
+			if (!huntPointMapWindow.IsOpen) huntPointMapWindow.Open();
+			if (huntPointMapWindow.IsOpen) huntPointMapWindow.Apply(huntMapBoard);
+		}
+		catch (Exception ex)
+		{
+			if ((DateTime.UtcNow - lastTickErrorLogUtc).TotalSeconds < 5) return;
+			lastTickErrorLogUtc = DateTime.UtcNow;
+			log("[原生UI] 点位地图刷新失败：" + ex.Message);
+		}
+	}
+
 	internal void Shutdown()
 	{
 		if (disposed)
@@ -727,6 +826,10 @@ internal sealed class NativeHudRuntime
 			return;
 		}
 		disposed = true;
+		try { huntPointMapWindow?.CloseSilently(); huntPointMapWindow?.Dispose(); }
+		catch (Exception ex) { log("[原生UI] 点位地图关闭失败：" + ex.Message); }
+		try { spawnAssistWindow?.CloseSilently(); spawnAssistWindow?.Dispose(); }
+		catch (Exception ex) { log("[原生UI] 触发助手关闭失败：" + ex.Message); }
 		try { if (conditionFloating != null) { conditionFloating.SuppressClosed = true; conditionFloating.Dispose(); conditionFloating = null; } }
 		catch (Exception ex) { log("[原生UI] 订阅悬浮窗关闭失败：" + ex.Message); }
 		try

@@ -74,6 +74,10 @@ internal sealed class MainActions
 	internal Action OpenConditions = () => { };
 	internal Action OpenWatch = () => { };
 	internal Action OpenHidden = () => { };
+	internal Action OpenSpawnAssist = () => { };
+	internal Action OpenClassic = () => { };
+	internal Action<string> SelectRow = _ => { };
+	internal Action<string, string> ViewPointMap = (_, _) => { };
 	internal Action<string> ToggleHuntFilter = _ => { };
 	internal Action<string, string> ToggleWatch = (_, _) => { };
 

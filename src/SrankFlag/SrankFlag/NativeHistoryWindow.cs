@@ -41,8 +41,6 @@ internal sealed class NativeHistoryWindow : ResponsiveAddon
 
 	private const float ScrollBarTrackW = 8f;
 
-	private const int RowPool = 24;
-
 	private const float TimeX = 8f;
 
 	private const float TimeW = 112f;
@@ -92,7 +90,7 @@ internal sealed class NativeHistoryWindow : ResponsiveAddon
 
 	private readonly HistoryActions actions;
 
-	private readonly RowNodes?[] rows = new RowNodes[24];
+	private readonly RowNodes?[] rows = new RowNodes[SrankHistory.PageSize];
 
 	private readonly NativeRadioOption?[] filterButtons = new NativeRadioOption[5];
 
@@ -231,7 +229,7 @@ internal sealed class NativeHistoryWindow : ResponsiveAddon
 			mapHint = T(contentStartPosition, 652f, 18f, 11u, "");
 			mapHint.TextColor = MutedText;
 			attachParent = null;
-			for (int num2 = 0; num2 < 24; num2++)
+			for (int num2 = 0; num2 < rows.Length; num2++)
 			{
 				rows[num2] = MakeRow(num2);
 			}

@@ -24,6 +24,10 @@ internal sealed class MainWindow : ResponsiveAddon
 
 		internal TextNode Name;
 
+		internal required TextNode ConditionTime;
+		internal string CountdownLabel = "";
+		internal bool? CountdownActive;
+
 		internal ProgressBarNode Bar;
 
 		internal TextNode Tail;
@@ -64,6 +68,8 @@ internal sealed class MainWindow : ResponsiveAddon
 	private const float TailX = 544f;
 
 	private const float RowH = 28f;
+	private const string CountdownWidthSample = "00:00:00";
+	private static readonly float CountdownWidth = NativeButtonStyle.Measure(CountdownWidthSample) + 4;
 
 	private const float BarH = 12f;
 
@@ -220,7 +226,7 @@ internal sealed class MainWindow : ResponsiveAddon
 	private bool sortAsc = true;
 	private bool showOpenRows = true;
 	private TextButtonNode? bConditions;
-	private TextButtonNode? bHidden, bWatch;
+	private TextButtonNode? bHidden, bWatch, bSpawnAssist;
 	private bool revealDetails;
 	private MainSnapshot? lastSnapshot;
 	private float lastLayoutScroll;
@@ -262,15 +268,11 @@ internal sealed class MainWindow : ResponsiveAddon
 
 	private string expandedKey = "";
 
-	private long lastRightTick;
-
-	private string lastRightKey = "";
 
 	private float lastViewH;
 
 	private float lastScrollW;
 
-	private bool settingsHover;
 
 	private ScrollingNode<ResNode>? scroll;
 
@@ -491,6 +493,7 @@ internal sealed class MainWindow : ResponsiveAddon
 			fixedRoot.AttachNode(content);
 			attachParent = fixedRoot;
 			bConditions = B(contentStartPosition, 100, 26, "条件订阅", () => actions.OpenConditions());
+			bSpawnAssist = B(contentStartPosition, 100, 26, "触发助手", actions.OpenSpawnAssist);
 			bHidden = B(contentStartPosition, 100, 26, "已隐藏", () => actions.OpenHidden());
 			bWatch = B(contentStartPosition, 84, 26, "悬浮窗", () => actions.OpenWatch());
 			searchInput = new TextInputNode
@@ -528,22 +531,6 @@ internal sealed class MainWindow : ResponsiveAddon
 			{
 				actions.OpenSettings();
 			});
-			try
-			{
-				bSettings.AddEvent(AtkEventType.MouseOver, () =>
-				{
-					settingsHover = true;
-					NativeButtonStyle.GhostButton(bSettings, "设置", 24f, hover: true);
-				});
-				bSettings.AddEvent(AtkEventType.MouseOut, () =>
-				{
-					settingsHover = false;
-					NativeButtonStyle.GhostButton(bSettings, "设置", 24f, hover: false);
-				});
-			}
-			catch
-			{
-			}
 			bHistory = B(contentStartPosition, 60f, 26f, "历史", () =>
 			{
 				actions.OpenHistory();
@@ -552,15 +539,11 @@ internal sealed class MainWindow : ResponsiveAddon
 			{
 				actions.OpenAuto();
 			});
-			bLegacy = B(contentStartPosition, 84f, 26f, "完整", () =>
-			{
-				actions.Legacy();
-			});
+			bLegacy = B(contentStartPosition, 100f, 26f, "原版窗口", actions.OpenClassic);
 			bMini = B(contentStartPosition, 64f, 26f, "收起", () =>
 			{
 				actions.Mini();
 			});
-			bLegacy.IsVisible = false;
 			bMini.IsVisible = false;
 			bStop = B(contentStartPosition, 64f, 26f, "停止", () =>
 			{
@@ -727,6 +710,7 @@ internal sealed class MainWindow : ResponsiveAddon
 				Hit = textButtonNode,
 				World = new TextNode
 				{
+					UseFitTooltip = false,
 					Position = contentStartPosition,
 					Size = new Vector2(100f, 22f),
 					FontSize = 13u,
@@ -735,15 +719,25 @@ internal sealed class MainWindow : ResponsiveAddon
 				},
 				Name = new TextNode
 				{
+					UseFitTooltip = false,
 					Position = contentStartPosition,
 					Size = new Vector2(154f, 22f),
 					FontSize = 13u,
 					FontType = FontType.Axis,
 					TextColor = ListText
 				},
+				ConditionTime = new TextNode
+				{
+					UseFitTooltip = false,
+					Size = new Vector2(CountdownWidth, 20),
+					FontSize = 12u,
+					FontType = FontType.Axis,
+					IsVisible = false
+				},
 				Bar = new ProgressBarNode { Position=contentStartPosition, Size=new Vector2(232,12) },
 				Tail = new TextNode
 				{
+					UseFitTooltip = false,
 					Position = contentStartPosition,
 					Size = new Vector2(32f, 18f),
 					FontSize = 12u,
@@ -753,6 +747,7 @@ internal sealed class MainWindow : ResponsiveAddon
 				},
 				Badge = new TextNode
 				{
+					UseFitTooltip = false,
 					Position = contentStartPosition,
 					Size = new Vector2(40f, 20f),
 					FontSize = 12u,
@@ -764,6 +759,7 @@ internal sealed class MainWindow : ResponsiveAddon
 			};
 			rowNodes.World.AttachNode(content);
 			rowNodes.Name.AttachNode(content);
+			rowNodes.ConditionTime.AttachNode(content);
 			rowNodes.Bar.AttachNode(content);
 			rowNodes.Tail.AttachNode(content);
 			rowNodes.Badge.AttachNode(content);
@@ -822,7 +818,7 @@ internal sealed class MainWindow : ResponsiveAddon
 
 	private unsafe void WireHeaderFilter(TextButtonNode button, SortBy column)
 	{
-		button.TextTooltip = "左键排序，右键筛选";
+		button.CollisionNode.TextTooltip = "左键排序，右键筛选";
 		button.CollisionNode.AddEvent(AtkEventType.MouseDown, (AtkEventListener* _, AtkEventType _, int _, AtkEvent* evt, AtkEventData* data) =>
 		{
 			if (data == null || data->MouseData.ButtonId != 1) return;
@@ -959,42 +955,12 @@ internal sealed class MainWindow : ResponsiveAddon
 
 	private unsafe void WireRightClick(TextButtonNode hit, int idx)
 	{
-		AtkEventListener.Delegates.ReceiveEvent callback = (AtkEventListener* _, AtkEventType _, int _, AtkEvent* _, AtkEventData* data) =>
+		hit.CollisionNode.AddEvent(AtkEventType.MouseDown, (AtkEventListener* _, AtkEventType _, int _, AtkEvent* evt, AtkEventData* data) =>
 		{
-			if (data != null)
-			{
-				switch (data->MouseData.ButtonId)
-				{
-				case 1:
-					RightClick(idx);
-					break;
-				case 0:
-					Select(idx);
-					break;
-				}
-			}
-		};
-		hit.AddEvent(AtkEventType.MouseDown, callback);
-		hit.AddEvent(AtkEventType.MouseClick, callback);
-	}
-
-	private void RightClick(int idx)
-	{
-		if (idx < 0 || idx >= rowKeys.Count)
-		{
-			return;
-		}
-		string text = rowKeys[idx];
-		if (text.Length != 0)
-		{
-			long tickCount = Environment.TickCount64;
-			if (!(text == lastRightKey) || tickCount - lastRightTick >= 300)
-			{
-				lastRightTick = tickCount;
-				lastRightKey = text;
-				ToggleDetails(idx);
-			}
-		}
+			if (data == null || data->MouseData.ButtonId != 1) return;
+			ToggleDetails(idx);
+			if (evt != null) evt->SetEventIsHandled();
+		});
 	}
 
 	private void Select(int idx)
@@ -1005,8 +971,22 @@ internal sealed class MainWindow : ResponsiveAddon
 			if (text.Length > 0)
 			{
 				selectedKey = text;
+				actions.SelectRow(text);
+				PaintSelection(idx);
 			}
 		}
+	}
+
+	private void PaintSelection(int slot)
+	{
+		if (selRowBg == null || selFrameLeft == null) return;
+		bool visible = slot >= 0 && slot < rows.Count && rows[slot].Hit.IsVisible;
+		selRowBg.IsVisible = selFrameLeft.IsVisible = visible;
+		if (!visible) return;
+		var hit = rows[slot].Hit;
+		selRowBg.Position = selFrameLeft.Position = hit.Position;
+		if (selRowBg.Size != hit.Size) selRowBg.Size = hit.Size;
+		if (selFrameLeft.Height != hit.Height) selFrameLeft.Height = hit.Height;
 	}
 
 	private void ToggleDetails(int idx)
@@ -1017,6 +997,7 @@ internal sealed class MainWindow : ResponsiveAddon
 			if (text.Length != 0)
 			{
 				selectedKey = text;
+				actions.SelectRow(text);
 				expandedKey = (string.Equals(expandedKey, text, StringComparison.Ordinal) ? "" : text);
 				revealDetails = expandedKey.Length > 0;
 				actions.Expand(expandedKey);
@@ -1124,9 +1105,9 @@ internal sealed class MainWindow : ResponsiveAddon
 		if (button.String.ToString() != label)
 			NativeButtonStyle.Apply(button, label, 240, 26, false);
 		NativeButtonStyle.Paint(button, idle, hover);
-		if (button.TextTooltip.ToString() != tooltip) button.TextTooltip = tooltip;
+		if (button.CollisionNode.TextTooltip.ToString() != tooltip) button.CollisionNode.TextTooltip = tooltip;
 		detailActions[index] = action;
-		button.IsVisible = true;
+		if (!button.IsVisible) button.IsVisible = true;
 	}
 
 	internal void Apply(MainSnapshot s)
@@ -1184,6 +1165,9 @@ internal sealed class MainWindow : ResponsiveAddon
 
 	private void ApplyInner(MainSnapshot s)
 	{
+		if (expandedKey != s.ExpandedKey) revealDetails = s.ExpandedKey.Length > 0;
+		expandedKey = s.ExpandedKey;
+		selectedKey = s.SelectedKey;
 		showOpenRows = s.OnlyOpen;
 		NativeButtonStyle.GhostButton(bConditions, "条件订阅", 26, false);
 		if (!searchInitialized)
@@ -1212,7 +1196,7 @@ internal sealed class MainWindow : ResponsiveAddon
 			NativeButtonStyle.MiniAction(bWorldCurrent, "本服", 22f, on: false);
 			NativeButtonStyle.FitText(counts, s.Counts.Replace(" ", ""), 220f);
 			NativeButtonStyle.HintTag(hintTag, "右键详情", 100f, 18f);
-			NativeButtonStyle.GhostButton(bSettings, "设置", 24f, settingsHover);
+			NativeButtonStyle.GhostButton(bSettings, "设置", 24f, false);
 			if (bHistory != null)
 			{
 				NativeButtonStyle.GhostButton(bHistory, "历史", 24f, hover: false);
@@ -1334,17 +1318,16 @@ internal sealed class MainWindow : ResponsiveAddon
 			}
 			if (detailTime != null) detailTime.IsVisible = false;
 			if (detailRange != null) detailRange.IsVisible = false;
-			for (int num = 0; num < detailBtns.Count; num++)
-			{
-				detailBtns[num].IsVisible = false;
-			}
+			int buttonIndex = 0;
 			if (flag7 && expanded != null)
 			{
-				int buttonIndex = 0;
 				if (expanded.Points.Any(point => point.Aetheryte))
 					SetDetailButton(buttonIndex++, "大水晶", AetIdle, AetHover, () => actions.FlagAetheryte(expanded.Map, expanded.Cn));
 				SetDetailButton(buttonIndex++, expanded.Watched ? "移出悬浮窗" : "加入悬浮窗", ActIdle, ActHover,
 					() => actions.ToggleWatch(expanded.En, expanded.World), expanded.World + " · " + expanded.Cn);
+				if (expanded.HasPointMap)
+					SetDetailButton(buttonIndex++, "查看点位图", CoordIdle, CoordHover,
+						() => actions.ViewPointMap(expanded.En, expanded.World), expanded.World + " · " + expanded.Map);
 				SetDetailButton(buttonIndex++, expanded.Triggered ? "已被抢触" : expanded.HasSpecial ? "执行触发" : "自动前往",
 					expanded.Triggered ? ActBlocked : ActIdle, expanded.Triggered ? ActBlocked : ActHover,
 					() => actions.Primary(expanded.En, expanded.World));
@@ -1390,6 +1373,11 @@ internal sealed class MainWindow : ResponsiveAddon
 					}
 					textNode.TextColor = textColor;
 				}
+			}
+			for (int index = buttonIndex; index < detailBtns.Count; index++)
+			{
+				if (detailBtns[index].IsVisible) detailBtns[index].IsVisible = false;
+				detailActions[index] = null;
 			}
 		}
 		catch (Exception ex6)
@@ -1446,7 +1434,7 @@ internal sealed class MainWindow : ResponsiveAddon
         if(MathF.Abs(searchInput.Width-searchWidth)>.1f)searchInput.Width=searchWidth;
         bDc.IsVisible = false;
         y = Flow(w, y, searchInput, bClearSearch, bRefresh);
-        y = Flow(w, y, bConditions, bHistory, bSettings, bHidden, bWatch);
+        y = Flow(w, y, bConditions, bHistory, bSettings, bHidden, bWatch, bSpawnAssist, bLegacy);
         bManualHint.IsVisible = s.NeedsManualRefresh;
         if (s.NeedsManualRefresh) { bManualHint.String = s.Fetching ? "公开熊站 · 手动加载中…" : "公开熊站 · 点击“刷新”手动加载"; bManualHint.Fit(w, 11, true); y = Flow(w, y, bManualHint); }
         y = Flow(w, y, dcButtons);
@@ -1459,7 +1447,7 @@ internal sealed class MainWindow : ResponsiveAddon
         for (int i = 0; i < worldMenuItems.Length; i++) worldMenuItems[i].IsVisible = menuOpen && i < s.Worlds.Count;
         if (menuOpen) y = Flow(w, y, worldMenuItems.Cast<NodeBase?>().ToArray());
         listTitle.Fit(MathF.Max(120, w - 100), 12); y = Flow(w, y, listTitle, hintTag);
-        var columns = NativeWindowLayout.MainColumns(w);
+        var columns = NativeWindowLayout.MainColumns(w, s.Hunts.Exists(hunt => hunt.ConditionWindowLabel.Length != 0));
         float worldX = columns.WorldX, nameX = columns.NameX, barX = columns.ProgressX, barW = columns.ProgressWidth;
         sortHeaders[0].Position = new Vector2(worldX, y);
         sortHeaders[1].Position = new Vector2(nameX, y);
@@ -1472,13 +1460,26 @@ internal sealed class MainWindow : ResponsiveAddon
         lastLayoutScroll = visibleStart;
         lastLayoutSize = Size;
         int slot = 0;
+        int selectedSlot = -1;
         foreach (var hunt in s.Hunts)
         {
-            bool inViewport = y + 28 >= visibleStart - 56 && y <= visibleEnd + 56;
+            bool hasTime = hunt.ConditionWindowLabel.Length != 0;
+            float nameRoom = columns.NameWidth - (hunt.Triggered ? 44 : 0);
+            float nameWidth = hasTime ? NativeButtonStyle.Measure(hunt.RowLabel) + 4 : 0;
+            float timeWidth = CountdownWidth + Math.Max(0, hunt.ConditionWindowLabel.Length - CountdownWidthSample.Length) * 8;
+            bool secondLine = hasTime && nameWidth + 5 + timeWidth > nameRoom;
+            float rowHeight = secondLine ? RowH + 21 : RowH;
+            bool inViewport = y + rowHeight >= visibleStart - 56 && y <= visibleEnd + 56;
             if (inViewport)
             {
                 EnsureRows(slot + 1);
                 var row = rows[slot];
+                bool? countdownActive = hasTime ? hunt.ConditionWindowActive : null;
+                if (rowKeys[slot] != hunt.Key || row.CountdownActive != countdownActive)
+                {
+                    string hint = countdownActive switch { true => "\n距条件结束", false => "\n距条件开始", null => "" };
+                    row.Hit.CollisionNode.TextTooltip = $"{hunt.World} · {hunt.RowLabel}（右键详情）{hint}";
+                }
                 rowKeys[slot++] = hunt.Key;
                 row.Hit.IsVisible = row.World.IsVisible = row.Name.IsVisible = row.Tail.IsVisible = true;
                 row.Hit.BackgroundNode.IsVisible = false;
@@ -1487,10 +1488,29 @@ internal sealed class MainWindow : ResponsiveAddon
                 SetT(row.Name, hunt.RowLabel);
                 SetT(row.Tail, hunt.State == "cd" ? hunt.Clock : hunt.Pct);
                 bool open = hunt.State == "open";
-                if (row.Hit.Width != MathF.Floor(w) || row.Hit.Height != 28) row.Hit.Size = new Vector2(w, 28);
+                if (row.Hit.Width != MathF.Floor(w) || row.Hit.Height != rowHeight) row.Hit.Size = new Vector2(w, rowHeight);
                 row.Hit.Position = new Vector2(0, y);
                 row.World.Position = new Vector2(worldX,y+4); row.World.Fit(columns.WorldWidth,13);
-                row.Name.Position = new Vector2(nameX,y+4); row.Name.Fit(columns.NameWidth - (hunt.Triggered ? 44 : 0),13);
+                row.Name.Position = new Vector2(nameX,y+4);
+                row.Name.Fit(hasTime && !secondLine ? nameWidth : nameRoom,13);
+                if (row.ConditionTime.IsVisible != hasTime) row.ConditionTime.IsVisible = hasTime;
+                if (hasTime)
+                {
+                    float timeX = secondLine ? nameX : nameX + nameWidth + 5;
+                    if (secondLine && timeWidth > w - timeX - 8) timeX = worldX;
+                    var position = new Vector2(MathF.Floor(timeX), MathF.Floor(y + (secondLine ? 25 : 5)));
+                    if (row.ConditionTime.Position != position) row.ConditionTime.Position = position;
+                    float width = MathF.Floor(timeWidth);
+                    if (row.ConditionTime.Width != width) row.ConditionTime.Width = width;
+                    if (row.CountdownLabel != hunt.ConditionWindowLabel)
+                    {
+                        SetT(row.ConditionTime, hunt.ConditionWindowLabel);
+                        row.CountdownLabel = hunt.ConditionWindowLabel;
+                    }
+                    if (row.CountdownActive != countdownActive)
+                        row.ConditionTime.TextColor = NativeTheme.MainCountdownColor(hunt.ConditionWindowActive);
+                }
+                row.CountdownActive = countdownActive;
                 row.Badge.Position = new Vector2(barX-44,y+4); row.Badge.IsVisible = hunt.Triggered;
                 row.Bar.IsVisible = open;
                 if (open)
@@ -1503,15 +1523,11 @@ internal sealed class MainWindow : ResponsiveAddon
                 row.Tail.AlignmentType = open ? AlignmentType.Right : AlignmentType.Left;
                 row.Tail.Fit(open ? 36 : barW+42,12);
                 row.Tail.IsVisible = true;
-                if (selRowBg != null && selFrameLeft != null && hunt.Key == selectedKey)
-                {
-                    selRowBg.Position = new Vector2(0,y); selRowBg.Size = new Vector2(w,28); selRowBg.IsVisible = true;
-                    selFrameLeft.Position = new Vector2(0,y); selFrameLeft.IsVisible = true;
-                }
+                if (hunt.Key == selectedKey) selectedSlot = slot - 1;
             }
-            y += 28;
+            y += rowHeight;
             if (hunt.Key != expandedKey || !hunt.Expanded) continue;
-            detailTop = y - 28;
+            detailTop = y - rowHeight;
             string tooltip = (ConditionCatalog.Find(hunt.En)?.Method ?? "") + "\n" + hunt.ConditionRange;
             foreach (var text in new[] {detailCond, detailTime, detailRange})
             {
@@ -1536,18 +1552,19 @@ internal sealed class MainWindow : ResponsiveAddon
             if (rowKeys[i].Length == 0) continue;
             rowKeys[i] = "";
             var row = rows[i];
-            row.Hit.IsVisible = row.World.IsVisible = row.Name.IsVisible =
+            row.Hit.IsVisible = row.World.IsVisible = row.Name.IsVisible = row.ConditionTime.IsVisible =
                 row.Bar.IsVisible = row.Tail.IsVisible = row.Badge.IsVisible = false;
         }
+        PaintSelection(selectedSlot);
         status.Fit(w,11,true); status.Position=new Vector2(0,y); y+=status.Height+8;
         scroll.Position = ContentStartPosition;
         var viewport = new Vector2(MathF.Floor(BodyWidth), MathF.Floor(BodyHeight));
         float contentHeight = MathF.Ceiling(MathF.Max(y, viewport.Y));
         bool viewportChanged = scroll.Size != viewport;
         bool heightChanged = content.Height != contentHeight;
-        if (viewportChanged) scroll.Size = viewport;
         if (heightChanged) content.Height = contentHeight;
-        if (heightChanged) scroll.RecalculateSizes();
+        if (viewportChanged) scroll.Size = viewport;
+        else if (heightChanged) scroll.ScrollBarNode.UpdateScrollParams();
         if (revealDetails && detailTop is { } top)
         {
             float position = scroll.ScrollBarNode.ScrollPosition;

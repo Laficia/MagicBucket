@@ -36,6 +36,8 @@ internal sealed class MainHuntRow
 	internal string PrimaryLabel = "";
 
 	internal string Condition = "";
+	internal string ConditionWindowLabel = "";
+	internal bool ConditionWindowActive;
 	internal string ConditionRange = "";
 	internal ConditionPhase ConditionPhase;
 
@@ -47,6 +49,7 @@ internal sealed class MainHuntRow
 	internal bool Watched;
 
 	internal bool HasSpecial;
+	internal bool HasPointMap;
 
 	internal bool Triggered;
 

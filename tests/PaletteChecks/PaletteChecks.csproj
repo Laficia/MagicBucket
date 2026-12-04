@@ -11,6 +11,7 @@
     <Compile Include="../../src/SrankFlag/SrankFlag/NativeWindowLayout.cs" Link="NativeWindowLayout.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/ConditionForecast.cs" Link="ConditionForecast.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/ConditionClock.cs" Link="ConditionClock.cs" />
+    <Compile Include="../../src/SrankFlag/SrankFlag/MainConditionWindows.cs" Link="MainConditionWindows.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/ConditionCatalog.cs" Link="ConditionCatalog.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/ServerColors.cs" Link="ServerColors.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/BearRefreshPolicy.cs" Link="BearRefreshPolicy.cs" />
