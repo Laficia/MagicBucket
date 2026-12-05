@@ -674,8 +674,6 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 
 	private const float TeleportCostYalms = 170f;
 
-	private const float EarlyTriggerYalms = 30f;
-
 	private const float StrictArriveYalms = 5f;
 
 	private static readonly HashSet<string> StrictArriveHunts = new HashSet<string>(StringComparer.Ordinal) { "多智兽", "阿姆斯特朗" };
@@ -1700,7 +1698,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		case "牛头黑神":
 			return $"传大水晶后自爆，最多 {4} 次";
 		case "天气预报机器人":
-			return "到绿点下坐骑 → 放狂风暴雪";
+			return "骑行至绿点落稳 → 下坐骑、切青魔法师 → 施放狂风暴雪";
 		case "先驱勇士 阿提卡斯":
 			return "落地切烹调师 → Artisan 做 HQ 犎牛牛排";
 		case "得到宽恕的炫学":
@@ -3374,18 +3372,13 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 				g = left[index];
 				left.RemoveAt(index);
 				done++;
-				float num3;
-				if (StrictArriveHunts.Contains(huntCn))
+				float distance = YalmsTo(mapId, g.X, g.Y);
+				bool alreadyThere = huntCn == ForecasterArrival.Hunt
+					? !condition[ConditionFlag.InFlight] && AtForecasterLanding(mapId, distance)
+					: distance <= (StrictArriveHunts.Contains(huntCn) ? StrictArriveYalms : 12f);
+				if (alreadyThere)
 				{
-					num3 = 5f;
-				}
-				else
-				{
-					num3 = (QuickActionHunts.Contains(huntCn) ? 30f : 12f);
-				}
-				if (YalmsTo(mapId, g.X, g.Y) <= num3)
-				{
-					AtGreenPoint(g, map, huntCn, Step);
+					AtGreenPoint(g, map, mapId, huntCn, Step);
 				}
 				else
 				{
@@ -3421,21 +3414,11 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			{
 				FlyFlagThen(() =>
 				{
-					Plugin plugin = this;
-					uint mapId2 = mapId;
-					float x = g.X;
-					float y = g.Y;
-					System.Action then = () =>
+					WaitArrive(mapId, g.X, g.Y, huntCn, () => AtGreenPoint(g, map, mapId, huntCn, Step), () =>
 					{
-						AtGreenPoint(g, map, huntCn, Step);
-					};
-					System.Action giveUp = () =>
-					{
-						Print($"[{huntCn}] {g.Id} 号点 3 分钟没飞到，先跳过去");
+						Print($"[{huntCn}] 未能抵达 {g.Id} 号点，继续巡下一个点");
 						Step();
-					};
-					float earlyYalms = (StrictArriveHunts.Contains(huntCn) ? 0f : (QuickActionHunts.Contains(huntCn) ? 30f : 0f));
-					plugin.WaitArrive(mapId2, x, y, then, giveUp, earlyYalms, StrictArriveHunts.Contains(huntCn), huntCn);
+					});
 				});
 			}
 		}
@@ -3476,49 +3459,28 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		return false;
 	}
 
-	private void AtGreenPoint(Pt g, string map, string huntCn, System.Action next, int retry = 0, bool buffCleared = false)
+	private void AtGreenPoint(Pt g, string map, uint mapId, string huntCn, System.Action next, int retry = 0, bool buffCleared = false)
 	{
-		if (TryResolveZone(map, out uint _, out uint gpMap, out string _))
+		float distance = YalmsTo(mapId, g.X, g.Y);
+		bool arrived = huntCn == ForecasterArrival.Hunt
+			? AtForecasterLanding(mapId, distance)
+			: distance <= (StrictArriveHunts.Contains(huntCn) ? 10f : 25f);
+		if (!arrived)
 		{
-			float num = YalmsTo(gpMap, g.X, g.Y);
-			float num2;
-			if (StrictArriveHunts.Contains(huntCn))
+			if (retry >= 2)
 			{
-				num2 = 10f;
-			}
-			else
-			{
-				num2 = (QuickActionHunts.Contains(huntCn) ? 30f : 25f);
-			}
-			if (num > num2)
-			{
-				if (retry >= 2)
-				{
-					Print($"[{huntCn}] {g.Id} 号点几次都没飞到（还差 {num:F0} 亚尔），跳过");
-					next();
-					return;
-				}
-				Print($"[{huntCn}] 还没到 {g.Id} 号点（还差 {num:F0} 亚尔），不下坐骑，继续飞");
-				Flag(map, g.X, g.Y);
-				Sched(() =>
-				{
-					FlyFlagThen(() =>
-					{
-						Plugin plugin = this;
-						uint mapId = gpMap;
-						float x = g.X;
-						float y = g.Y;
-						System.Action then = () =>
-						{
-							AtGreenPoint(g, map, huntCn, next, retry + 1);
-						};
-						System.Action giveUp = next;
-						float earlyYalms = (StrictArriveHunts.Contains(huntCn) ? 0f : (QuickActionHunts.Contains(huntCn) ? 30f : 0f));
-						plugin.WaitArrive(mapId, x, y, then, giveUp, earlyYalms, StrictArriveHunts.Contains(huntCn), huntCn);
-					});
-				}, TimeSpan.FromMilliseconds(400L));
+				Print($"[{huntCn}] {g.Id} 号点几次都没飞到，跳过");
+				next();
 				return;
 			}
+			Print($"[{huntCn}] 还没到 {g.Id} 号点，保持坐骑继续寻路");
+			Flag(map, g.X, g.Y);
+			Sched(() =>
+			{
+				FlyFlagThen(() => WaitArrive(mapId, g.X, g.Y, huntCn,
+					() => AtGreenPoint(g, map, mapId, huntCn, next, retry + 1), next));
+			}, TimeSpan.FromMilliseconds(400L));
+			return;
 		}
 		switch (huntCn)
 		{
@@ -3532,25 +3494,14 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 				});
 			});
 			break;
-		case "天气预报机器人":
-			DismountThen(() =>
-			{
-				GroundedThen(() =>
-				{
-					Print($"[{huntCn}] {g.Id} 号点 · 下坐骑放狂风暴雪");
-					Say("/青魔法技能 狂风暴雪");
-					Sched(() =>
-					{
-						WaitUntilOr(() => !condition[ConditionFlag.Casting], next, next, 40, 250);
-					}, TimeSpan.FromMilliseconds(800L));
-				});
-			});
+		case ForecasterArrival.Hunt:
+			CastForecasterAtPoint(mapId, g, next);
 			break;
 		case "多智兽":
 		case "阿姆斯特朗":
 			SelfDestructThen(huntCn, g.Id + " 号点", map, next, () =>
 			{
-				AtGreenPoint(g, map, huntCn, next, retry, buffCleared: true);
+				AtGreenPoint(g, map, mapId, huntCn, next, retry, buffCleared: true);
 			});
 			break;
 		default:
@@ -5354,7 +5305,63 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		}
 	}
 
-	private void WaitArrive(uint mapId, float x, float y, System.Action then, System.Action? giveUp = null, float earlyYalms = 0f, bool strictArrive = false, string label = "")
+	private bool AtForecasterLanding(uint mapId, float distance)
+	{
+		if (!clientState.IsLoggedIn || IsZoning() || clientState.MapId != mapId ||
+			objectTable.LocalPlayer is not { } player || condition[ConditionFlag.Jumping]) return false;
+		bool airborne = condition[ConditionFlag.InFlight];
+		if (!airborne || distance > ForecasterArrival.Radius)
+			return ForecasterArrival.CanDismount(distance, airborne, null);
+
+		// flyflag descends to a point on the navigation mesh. X/Z alone also matches
+		// a character flying over the flag, well above the end of that descent.
+		Vector3? landing;
+		try
+		{
+			var flag = pi.GetIpcSubscriber<Vector3?>("vnavmesh.Query.Mesh.FlagToPoint");
+			landing = flag.HasFunction ? flag.InvokeFunc() : null;
+		}
+		catch (Exception) { return false; }
+		if (landing is not { } target) return false;
+		var offset = player.Position - target;
+		float flagDistance = new Vector2(offset.X, offset.Z).Length();
+		return ForecasterArrival.CanDismount(Math.Max(distance, flagDistance), true, offset.Y);
+	}
+
+	private void CastForecasterAtPoint(uint mapId, Pt point, System.Action next)
+	{
+		StopNav();
+		DismountThen(() => WaitUntilOr(OnFootAtPoint, ChangeJob, Skip, 20, 200));
+
+		bool OnFootAtPoint() => !Mounted() && !Mounting() && !condition[ConditionFlag.InFlight] &&
+			AtForecasterLanding(mapId, YalmsTo(mapId, point.X, point.Y));
+		void ChangeJob() => SwitchJobThen(36u, "青魔法师", () =>
+		{
+			if (CurrentJobId() != 36 || !OnFootAtPoint()) { Skip(); return; }
+			WaitUntilOr(SpellReady, Cast, Skip, 60, 250);
+		});
+		static unsafe bool SpellReady()
+		{
+			// Northerlies (BLU #52) can still be on recast after changing jobs.
+			var actions = ActionManager.Instance();
+			return actions != null && actions->GetActionStatus(ActionType.Action, 18297) == 0;
+		}
+		void Cast()
+		{
+			if (CurrentJobId() != 36 || !OnFootAtPoint()) { Skip(); return; }
+			Print($"[天气预报机器人] 已在 {point.Id} 号点落地，施放狂风暴雪");
+			Say(BluBlizzard);
+			Sched(() => WaitUntilOr(() => !condition[ConditionFlag.Casting], next, next, 40, 250),
+				TimeSpan.FromMilliseconds(800));
+		}
+		void Skip()
+		{
+			Print($"[天气预报机器人] {point.Id} 号点未能落稳或完成施法准备，跳过");
+			next();
+		}
+	}
+
+	private void WaitArrive(uint mapId, float x, float y, string label, System.Action then, System.Action giveUp)
 	{
 		int left = 1200;
 		int still = 0;
@@ -5388,7 +5395,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			catch
 			{
 			}
-			if (strictArrive)
+			if (StrictArriveHunts.Contains(label))
 			{
 				bool flag2 = !Mounted() && !condition[ConditionFlag.InFlight];
 				if ((num <= 5f) & flag2)
@@ -5412,23 +5419,34 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 					Sched(Tick, TimeSpan.FromMilliseconds(150L));
 				}
 			}
-			else if (earlyYalms > 0f && num <= earlyYalms)
-			{
-				Print($"还差 {num:F0} 亚尔，快到触发点：停止寻路，下坐骑做触发动作");
-				StopNav();
-				Sched(then, TimeSpan.FromMilliseconds(500L));
-			}
 			else
 			{
 				if (flag && still >= 20)
 				{
-					if (num <= 12f)
+					if (label == ForecasterArrival.Hunt)
+					{
+						// A long path calculation or the final descent may briefly stand still.
+						// Leave the current flyflag running until it finishes or the point times out.
+						if (ForecasterPathBusy())
+						{
+							still = 0;
+							if (--left <= 0) giveUp();
+							else Sched(Tick, TimeSpan.FromMilliseconds(150));
+							return;
+						}
+						if (AtForecasterLanding(mapId, num))
+						{
+							then();
+							return;
+						}
+					}
+					else if (num <= 12f)
 					{
 						Print($"已在点上停稳（{num:F0} 亚尔），动手");
 						then();
 						return;
 					}
-					if (num <= 25f)
+					else if (num <= 25f)
 					{
 						Print($"还差 {num:F0} 亚尔停稳——够近了，直接算到点");
 						then();
@@ -5455,6 +5473,17 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 				}
 			}
 		}
+	}
+
+	private bool ForecasterPathBusy()
+	{
+		try
+		{
+			var planning = pi.GetIpcSubscriber<bool>("vnavmesh.SimpleMove.PathfindInProgress");
+			var moving = pi.GetIpcSubscriber<bool>("vnavmesh.Path.IsRunning");
+			return (planning.HasFunction && planning.InvokeFunc()) || (moving.HasFunction && moving.InvokeFunc());
+		}
+		catch (Exception) { return false; }
 	}
 
 	private (float X, float Y) MapPos(uint mapId)
@@ -5578,6 +5607,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 
 	private static string PrepHint(string huntCn)
 	{
+		if (huntCn == "天气预报机器人") return " · 巡点时抵达绿点后切青魔法师";
 		if (HuntPreps.TryGetValue(huntCn, out var value))
 		{
 			return value.Kind switch
@@ -5632,7 +5662,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 
 	private void RunPrepThen(string huntCn, System.Action then)
 	{
-		if (string.IsNullOrEmpty(huntCn) || !HuntPreps.TryGetValue(huntCn, out var prep))
+		if (string.IsNullOrEmpty(huntCn) || huntCn == "天气预报机器人" || !HuntPreps.TryGetValue(huntCn, out var prep))
 		{
 			then();
 			return;

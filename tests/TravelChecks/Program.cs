@@ -58,3 +58,22 @@ Check(!Leaves(members: 1) && !Leaves(members: -1), "Grouped or unknown party");
 Check(!Leaves(unrestricted: false), "Unrestricted entry flag missing");
 Check(!Leaves(bound: false) && !Leaves(zoning: true), "Outside or transitioning duty");
 Console.WriteLine("PASS: 6 automatic duty-exit checks.");
+
+int beforeForecaster = checks;
+Check(!ForecasterArrival.CanDismount(30f, true, 0f), "Forecaster started dismounting 30 yalms before the flag");
+Check(!ForecasterArrival.CanDismount(25f, false, null), "A stalled route farther away counted as arrival");
+Check(!ForecasterArrival.CanDismount(0f, true, 20f), "Flying above the correct X/Z counted as landing");
+Check(!ForecasterArrival.CanDismount(2f, true, null), "Missing terrain height interrupted the descent");
+Check(!ForecasterArrival.CanDismount(4f, true, -12f), "A point on a higher floor counted as reachable");
+Check(ForecasterArrival.CanDismount(5f, true, 2f) && ForecasterArrival.CanDismount(5f, true, -2f),
+    "Landing exactly at either height boundary was refused");
+Check(!ForecasterArrival.CanDismount(5.001f, true, 0f) && !ForecasterArrival.CanDismount(2f, true, 2.001f),
+    "A coordinate beyond the landing tolerance passed");
+Check(ForecasterArrival.CanDismount(4f, false, null), "A mounted player already on the ground still required terrain height");
+Check(!ForecasterArrival.CanDismount(-1f, false, null), "Negative distance counted as valid");
+foreach (var invalidDistance in new[] { float.NaN, float.NegativeInfinity, float.PositiveInfinity })
+{
+    Check(!ForecasterArrival.CanDismount(invalidDistance, false, null), "Non-finite navigation distance passed");
+    Check(!ForecasterArrival.CanDismount(0f, true, invalidDistance), "Non-finite ground height passed in flight");
+}
+Console.WriteLine($"PASS: {checks - beforeForecaster} Forecaster dismount checks.");
