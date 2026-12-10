@@ -91,6 +91,20 @@ var now = new DateTime(2026, 11, 18, 3, 0, 0, DateTimeKind.Utc);
 Check(BearRefreshPolicy.NextPublicRefresh(now, DateTime.MinValue, DateTime.MinValue) == now.AddMinutes(1), "Switching regions bypassed the global limit");
 Check(BearRefreshPolicy.NextPublicRefresh(now, now, DateTime.MinValue) == now.AddMinutes(5), "Same region allowed a premature refresh");
 Check(BearRefreshPolicy.NextPublicRefresh(now, now, now.AddMinutes(12)) == now.AddMinutes(12), "Retry-After did not take priority");
+Check(BearRefreshPolicy.UseSharedDuringBackoff("莫古力", true, now, now.AddMinutes(5)), "Explicit refresh can use the shared fallback during Bear backoff");
+Check(!BearRefreshPolicy.UseSharedDuringBackoff("莫古力", false, now, now.AddMinutes(5)), "Bear backoff must not start background requests in other datacenters");
+Check(!BearRefreshPolicy.UseSharedDuringBackoff("莫古力", true, now, now), "Use Bear again when its backoff expires");
+Check(!BearRefreshPolicy.CanStart("莫古力", true, TimeSpan.FromSeconds(9)) && BearRefreshPolicy.CanStart("莫古力", true, TimeSpan.FromSeconds(10)), "Shared manual refresh keeps the ten-second throttle");
+using (var snapshot = JsonDocument.Parse("""{"dc":"豆豆柴","source":"tracker","generated":10000,"trackerStatus":{"state":"ok"}}"""))
+{
+    Check(BearRefreshPolicy.IsFreshMainSite(snapshot.RootElement, "豆豆柴", 10100), "Fresh Bear remains the primary source");
+    Check(!BearRefreshPolicy.IsFreshMainSite(snapshot.RootElement, "豆豆柴", 10901), "Old Bear snapshots cannot override the fallback");
+    Check(!BearRefreshPolicy.IsFreshMainSite(snapshot.RootElement, "陆行鸟", 10100), "A foreign datacenter cannot provide Bear timers");
+}
+using (var stale = JsonDocument.Parse("""{"dc":"豆豆柴","source":"tracker","generated":10000,"trackerStatus":{"state":"stale"}}"""))
+    Check(!BearRefreshPolicy.IsFreshMainSite(stale.RootElement, "豆豆柴", 10100), "A failed upstream snapshot requires fallback even before its timestamp expires");
+using (var fallback = JsonDocument.Parse("""{"dc":"豆豆柴","source":"nest","generated":10000,"trackerStatus":{"state":"ok"}}"""))
+    Check(!BearRefreshPolicy.IsFreshMainSite(fallback.RootElement, "豆豆柴", 10100), "Nest is never accepted as an authoritative Bear response");
 Console.WriteLine($"PASS: {checks} checks for batch contract, completeness, traffic, session reuse, cancellation and retry limits.");
 
 if (args.Contains("--live"))

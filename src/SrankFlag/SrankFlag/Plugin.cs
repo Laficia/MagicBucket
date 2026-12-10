@@ -101,6 +101,8 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 
 		public double lastDeath { get; set; }
 		public bool isMaint { get; set; }
+		internal bool UseNestTimer { get; set; }
+		internal NestSource.Timer? NestTimer { get; set; }
 	}
 
 	private sealed class PointSet
@@ -1028,34 +1030,34 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		return AutoMaps.Contains(x.map);
 	}
 
-	private (string State, double Eta, double Pct) CalcState(HuntData h, double lastDeath, long now)
+	private (string State, double Eta, double Pct, double OpensAt) CalcState(HuntData h, WorldDeath world, long now)
 	{
-		if (lastDeath <= 0.0)
+		double restart = MainSiteWorld(world.world) ? restartAt : 0;
+		double latest = Math.Max(world.lastDeath, restart);
+		if (world.UseNestTimer)
 		{
-			return (State: "unknown", Eta: 0.0, Pct: 0.0);
-		}
-		double lastDeath2 = Math.Max(lastDeath, restartAt);
-		int num;
-		double num2;
-		if (restartAt > 0.0||h.worlds.Any(w=>w.isMaint&&w.lastDeath==lastDeath))
-		{
-			num = ((restartAt >= lastDeath||h.worlds.Any(w=>w.isMaint&&w.lastDeath==lastDeath)) ? 1 : 0);
-			if (num != 0 && h.mt.Length >= 1)
+			if (world.NestTimer is { } timer && timer.Current(now))
 			{
-				num2 = h.mt[0];
-				goto IL_0070;
+				if (!timer.HasNewerRecord(latest))
+				{
+					var gate = HuntWindowDisplay.CalculateWindow(timer.OpensAt, timer.EndsAt, now);
+					return (gate.State, gate.Eta, gate.Pct, timer.OpensAt);
+				}
+			}
+			else
+			{
+				string? dcName = srankData?.dcs.FirstOrDefault(dc => dc.worlds.Contains(world.world, StringComparer.Ordinal))?.dc;
+				if (dcName == null || !sonarKills.TryGetValue(dcName + "|" + h.en + "|" + world.world, out double sonar) ||
+					!SpawnMapPoints.Fresh(sonar, now, 0, 86400)) return ("unknown", 0, 0, 0);
+				latest = Math.Max(sonar, restart);
 			}
 		}
-		else
-		{
-			num = 0;
-		}
-		num2 = h.cd;
-		goto IL_0070;
-		IL_0070:
-		double cdH = num2;
-		double winH = ((num != 0 && h.mt.Length >= 2) ? h.mt[1] : h.win);
-		return Calc(lastDeath2, now, cdH, winH);
+		if (latest <= 0) return ("unknown", 0, 0, 0);
+		bool maintenance = (restart > 0 && restart == latest) || (world.isMaint && world.lastDeath == latest);
+		double cooldown = maintenance && h.mt.Length >= 1 ? h.mt[0] : h.cd;
+		double window = maintenance && h.mt.Length >= 2 ? h.mt[1] : h.win;
+		var state = Calc(latest, now, cooldown, window);
+		return (state.State, state.Eta, state.Pct, HuntWindowDisplay.OpenAt(latest, cooldown));
 	}
 
 	private void OnChatMessage(IHandleableChatMessage msg)
@@ -1274,9 +1276,9 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		WorldDeath[] worlds = h.worlds;
 		foreach (WorldDeath worldDeath in worlds)
 		{
-			if (string.Equals(worldDeath.world, world, StringComparison.Ordinal) && !(worldDeath.lastDeath <= 0.0))
+			if (string.Equals(worldDeath.world, world, StringComparison.Ordinal))
 			{
-				return CalcState(h, worldDeath.lastDeath, now).State == "open";
+				return CalcState(h, worldDeath, now).State == "open";
 			}
 		}
 		return false;
@@ -1288,7 +1290,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		WorldDeath[] worlds = h.worlds;
 		foreach (WorldDeath worldDeath in worlds)
 		{
-			if (!(worldDeath.lastDeath <= 0.0) && CalcState(h, worldDeath.lastDeath, now).State == "open")
+			if (CalcState(h, worldDeath, now).State == "open")
 			{
 				list.Add(worldDeath.world);
 			}
@@ -2694,9 +2696,9 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		WorldDeath[] worlds = h.worlds;
 		foreach (WorldDeath worldDeath in worlds)
 		{
-			if (!(worldDeath.lastDeath <= 0.0) && (autoAllWorlds || autoWorlds.Count <= 0 || autoWorlds.Contains(worldDeath.world)))
+			if (autoAllWorlds || autoWorlds.Count <= 0 || autoWorlds.Contains(worldDeath.world))
 			{
-				(string, double, double) tuple = CalcState(h, worldDeath.lastDeath, now);
+				var tuple = CalcState(h, worldDeath, now);
 				int num2 = tuple.Item1 switch
 				{
 					"open" => 0,
@@ -7064,33 +7066,12 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			WorldDeath[] worlds = huntData.worlds;
 			foreach (WorldDeath worldDeath in worlds)
 			{
-				if (worldDeath.lastDeath <= 0.0 || !worldFilter.Contains(worldDeath.world))
+				if (!worldFilter.Contains(worldDeath.world) || (worldDeath.lastDeath <= 0 && !worldDeath.UseNestTimer))
 				{
 					continue;
 				}
-				double lastDeath = Math.Max(worldDeath.lastDeath, restartAt);
-				int num5;
-				double num6;
-				if (restartAt > 0.0||worldDeath.isMaint)
-				{
-					num5 = ((restartAt >= worldDeath.lastDeath||worldDeath.isMaint) ? 1 : 0);
-					if (num5 != 0 && huntData.mt.Length >= 1)
-					{
-						num6 = huntData.mt[0];
-						goto IL_0542;
-					}
-				}
-				else
-				{
-					num5 = 0;
-				}
-				num6 = huntData.cd;
-				goto IL_0542;
-				IL_0542:
-				double cdH = num6;
-				double winH = ((num5 != 0 && huntData.mt.Length >= 2) ? huntData.mt[1] : huntData.win);
-				(string, double, double) tuple2 = Calc(lastDeath, num3, cdH, winH);
-				list3.Add((huntData, worldDeath.world, tuple2.Item1, tuple2.Item2, tuple2.Item3, HuntWindowDisplay.OpenAt(lastDeath, cdH)));
+				var gate = CalcState(huntData, worldDeath, num3);
+				list3.Add((huntData, worldDeath.world, gate.State, gate.Eta, gate.Pct, gate.OpensAt));
 			}
 		}
 		list3.Sort((a, b) =>
@@ -8490,12 +8471,13 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		string dc = target.dc;
 		bool mainSite = BearRefreshPolicy.UsesMainSite(dc);
 		DateTime now = DateTime.UtcNow;
-		if ((mainSite || nestOnly) && !BearRefreshPolicy.CanStart(dc, force, now - lastBearFetch))
+		bool sharedOnly = nestOnly || BearRefreshPolicy.UseSharedDuringBackoff(dc, force, now, publicBearFailureUntilUtc);
+		if ((mainSite || sharedOnly) && !BearRefreshPolicy.CanStart(dc, force, now - lastBearFetch))
 		{
 			if (notify) Print("刷新间隔至少 10 秒，请稍后重试。");
 			return;
 		}
-		if (!mainSite && !nestOnly)
+		if (!mainSite && !sharedOnly)
 		{
 			if (!force) return;
 			DateTime next = BearRefreshPolicy.NextPublicRefresh(lastPublicBearFetchUtc,
@@ -8517,7 +8499,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		bearFetching = true;
 		bearNotify = notify;
 		lastBearFetch = now;
-		string origin = nestOnly ? "雀巢" : mainSite ? "主站" : "公开熊站";
+		string origin = sharedOnly ? "雀巢" : mainSite ? "主站" : "公开熊站";
 		bearStatus = origin + "加载中…";
 		if (notify) Print($"开始刷新 {dc} · {origin}，完成后会提示。");
 		log.Information($"[SrankFlag.Bear] 开始加载：{dc} · {origin}");
@@ -8529,30 +8511,30 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			var times = new ConcurrentDictionary<string, double>(StringComparer.Ordinal);
 			var maintenance = new Dictionary<string, double>(StringComparer.Ordinal);
 			var traffic = new BearTraffic();
+			Dictionary<string, NestSource.Timer>? nestTimers = null;
 			string? error = null;
 			bool failed = false;
 			try
 			{
-				if (nestOnly)
+				if (!sharedOnly && !mainSite)
 				{
-					using var document = await NestSource.Fetch(dc, token).ConfigureAwait(false);
-					times = NestSource.Deaths(document.RootElement, dc, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-				}
-				else if (!mainSite)
-				{
-					var timers = await bearBulk.Value.FetchAsync(hunts, target.worlds, token, traffic).ConfigureAwait(false);
+					using var bearTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+					bearTimeout.CancelAfter(TimeSpan.FromSeconds(30));
+					var timers = await bearBulk.Value.FetchAsync(hunts, target.worlds, bearTimeout.Token, traffic).ConfigureAwait(false);
 					foreach (var (key, timer) in timers)
 					{
 						times[key] = timer.Timestamp;
 						if (timer.Maintenance) maintenance[key] = timer.Timestamp;
 					}
 				}
-				else
+				else if (!sharedOnly)
 				{
 					using var response = await BearHttp.Value.GetAsync(LiveApi + Uri.EscapeDataString(dc), token).ConfigureAwait(false);
 					response.EnsureSuccessStatusCode();
 					using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
-					if (document.RootElement.TryGetProperty("live", out var live) && live.ValueKind == JsonValueKind.Object)
+					var root = document.RootElement;
+					if (BearRefreshPolicy.IsFreshMainSite(root, dc, DateTimeOffset.UtcNow.ToUnixTimeSeconds()) &&
+						root.TryGetProperty("live", out var live) && live.ValueKind == JsonValueKind.Object)
 					{
 						foreach (var world in live.EnumerateObject())
 						{
@@ -8569,7 +8551,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 					}
 				}
 			}
-			catch (OperationCanceledException)
+			catch (OperationCanceledException) when (token.IsCancellationRequested)
 			{
 				error = "请求已取消或超时";
 			}
@@ -8578,36 +8560,60 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 				failed = true;
 				error = ex is HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } ? "公开熊站限流" : ex.Message;
 			}
-			finally
+			bool useNest = sharedOnly || !times.Values.Any(value => value > 0);
+			if (useNest && !token.IsCancellationRequested)
 			{
-				if (!cts.IsCancellationRequested)
-					_ = framework.RunOnTick(() =>
+				origin = "雀巢";
+				times.Clear();
+				maintenance.Clear();
+				try
+				{
+					using var document = await NestSource.Fetch(dc, token).ConfigureAwait(false);
+					nestTimers = NestSource.Timers(document.RootElement, dc, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+					foreach (var (key, timer) in nestTimers)
+						if (!timer.Maintenance) times[key] = timer.Death;
+					if (nestTimers.Count > 0) error = null;
+				}
+				catch (OperationCanceledException) { error = "请求已取消或超时"; }
+				catch (Exception) { error = "无法读取雀巢快照"; }
+			}
+			if (!cts.IsCancellationRequested)
+			{
+				_ = framework.RunOnTick(() =>
 					{
 						if (cts.IsCancellationRequested) return;
-						if (!mainSite && !nestOnly && failed)
+						if (!mainSite && !sharedOnly && failed)
 						{
 							TimeSpan cooldown = BearRefreshPolicy.PublicFailureInterval;
 							if (traffic.RetryAfter > cooldown) cooldown = traffic.RetryAfter.Value;
 							DateTime until = DateTime.UtcNow + cooldown;
 							if (until > publicBearFailureUntilUtc) publicBearFailureUntilUtc = until;
 						}
-						if (!mainSite && !nestOnly)
+						if (!mainSite && !sharedOnly)
 							log.Information($"[SrankFlag.Bear] 公开熊站用量：{dc} · 会话 GET {traffic.SessionRequests} · 批量 POST {traffic.TimerRequests} · 逐条 0 · 请求正文 {traffic.UploadBytes} B · 响应解压后正文 {traffic.DecodedBytes} B");
 						if (generation != bearRequestGeneration) return;
 
-						if (!times.IsEmpty) ApplyBearResult(times, target, !nestOnly, maintenance, nestOnly ? HistorySource.Nest : null);
+						foreach (var hunt in target.hunts)
+							foreach (var world in hunt.worlds)
+							{
+								world.UseNestTimer = useNest;
+								world.NestTimer = nestTimers?.GetValueOrDefault(hunt.en + "|" + world.world);
+							}
+						if (!times.IsEmpty) ApplyBearResult(times, target, !useNest, maintenance, useNest ? HistorySource.Nest : null);
+						if (nestTimers is { Count: > 0 }) target.snapshot = nestTimers.Values.Max(timer => timer.Observed);
 						bearFetching = false;
 						bearNotify = false;
-						int records = times.Values.Count(value => value > 0);
-						bool partial = !mainSite && times.Count > 0 && times.Count < hunts.Length * target.worlds.Length;
-						bearStatus = times.IsEmpty ? $"{origin}暂无新数据 · 显示缓存"
-							: $"{origin}已加载 {records} 条记录" + (partial ? " · 缺失项沿用缓存" : "");
-						log.Information($"[SrankFlag.Bear] 加载结束：{dc} · {times.Count} 条 · {elapsed.ElapsedMilliseconds}ms" + (error == null ? "" : " · " + error));
+						int records = useNest ? nestTimers?.Count ?? 0 : times.Values.Count(value => value > 0);
+						bool partial = records > 0 && (useNest ? records : times.Count) < hunts.Length * target.worlds.Length;
+						string missing = useNest ? " · 缺失项待确认" : " · 缺失项沿用缓存";
+						bearStatus = records == 0 ? $"{origin}暂无可用计时 · 开闸状态待确认"
+							: $"{origin}已加载 {records} 条记录" + (partial ? missing : "");
+						log.Information($"[SrankFlag.Bear] 加载结束：{dc} · {origin} · {records} 条 · {elapsed.ElapsedMilliseconds}ms" + (error == null ? "" : " · " + error));
 						if (notify)
 						{
-							string outcome = times.IsEmpty ? "刷新未取得新数据" : partial ? "刷新部分完成" : "刷新完成";
+							string outcome = records == 0 ? "刷新未取得新数据" : partial ? "刷新部分完成" : "刷新完成";
 							Print($"{outcome}：{dc} · {origin} · {records} 条有效记录 · 耗时 {elapsed.Elapsed.TotalSeconds:F1} 秒"
-								+ (partial ? " · 缺失项沿用缓存" : "") + (error == null ? "" : " · " + error));
+								+ (partial ? missing : "") + (error == null ? "" : " · " + error));
 						}
 						nativeHud?.ForceMainRefresh();
 					});
@@ -8917,34 +8923,9 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 				WorldDeath[] worlds = huntData.worlds;
 				foreach (WorldDeath worldDeath in worlds)
 				{
-					if (worldDeath.lastDeath <= 0.0)
-					{
-						continue;
-					}
-					double num2 = Math.Max(worldDeath.lastDeath, restartAt);
-					int num3;
-					double num4;
-					if (restartAt > 0.0||worldDeath.isMaint)
-					{
-						num3 = ((restartAt >= worldDeath.lastDeath||worldDeath.isMaint) ? 1 : 0);
-						if (num3 != 0 && huntData.mt.Length >= 1)
-						{
-							num4 = huntData.mt[0];
-							goto IL_00ad;
-						}
-					}
-					else
-					{
-						num3 = 0;
-					}
-					num4 = huntData.cd;
-					goto IL_00ad;
-					IL_00ad:
-					double num5 = num4;
-					double winH = ((num3 != 0 && huntData.mt.Length >= 2) ? huntData.mt[1] : huntData.win);
-					string item = Calc(num2, num, num5, winH).State;
-					double eventTime = num2 + ((num5 > 0.0) ? num5 : 84.0) * 3600.0;
-					history.NoteOpenState(d.dc + "|" + huntData.en + "|" + worldDeath.world, item == "open", huntData.cn, worldDeath.world, huntData.map, eventTime,source ?? (BearRefreshPolicy.UsesMainSite(d.dc)?HistorySource.MainSite:HistorySource.Bear));
+					var gate = CalcState(huntData, worldDeath, num);
+					if (gate.State == "unknown") continue;
+					history.NoteOpenState(d.dc + "|" + huntData.en + "|" + worldDeath.world, gate.State == "open", huntData.cn, worldDeath.world, huntData.map, gate.OpensAt,source ?? (BearRefreshPolicy.UsesMainSite(d.dc)?HistorySource.MainSite:HistorySource.Bear));
 				}
 			}
 		}
@@ -9393,29 +9374,10 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			{
 				continue;
 			}
-			List<(WorldDeath, string, double, double, double)> list3 = (from tuple3 in h.worlds.Where((WorldDeath worldDeath) => worldDeath.lastDeath > 0.0 && worldFilter.Contains(worldDeath.world)).Select((WorldDeath worldDeath) =>
+			List<(WorldDeath, string, double, double, double)> list3 = (from tuple3 in h.worlds.Where((WorldDeath worldDeath) => (worldDeath.lastDeath > 0 || worldDeath.UseNestTimer) && worldFilter.Contains(worldDeath.world)).Select((WorldDeath worldDeath) =>
 				{
-					double lastDeath = Math.Max(worldDeath.lastDeath, restartAt);
-					int num57;
-					double num58;
-					if (restartAt > 0.0||worldDeath.isMaint)
-					{
-						num57 = ((restartAt >= worldDeath.lastDeath||worldDeath.isMaint) ? 1 : 0);
-						if (num57 != 0 && h.mt.Length >= 1)
-						{
-							num58 = h.mt[0];
-							goto IL_007e;
-						}
-					}
-					else
-					{
-						num57 = 0;
-					}
-					num58 = h.cd;
-					goto IL_007e;
-					IL_007e:
-					(string, double, double) tuple3 = Calc(cdH: num58, winH: (num57 != 0 && h.mt.Length >= 2) ? h.mt[1] : h.win, lastDeath: lastDeath, now: now);
-					return (w: worldDeath, State: tuple3.Item1, Eta: tuple3.Item2, Pct: tuple3.Item3, Math.Min(100.0, tuple3.Item3));
+					var gate = CalcState(h, worldDeath, now);
+					return (w: worldDeath, gate.State, gate.Eta, gate.Pct, Math.Min(100.0, gate.Pct));
 				})
 				orderby pri.GetValueOrDefault(tuple3.State, 3), tuple3.Eta
 				select tuple3).ToList();

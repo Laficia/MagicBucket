@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -23,6 +22,12 @@ internal static class NestSource
 
         internal bool Current(double now, double latestDeath) => Anchor > 0 && latestDeath <= RoundLimit &&
             SpawnMapPoints.Fresh(Observed, now, latestDeath, 720);
+    }
+
+    internal sealed record Timer(double Observed, double Anchor, double Death, double OpensAt, double EndsAt, bool Maintenance)
+    {
+        internal bool Current(double now) => SpawnMapPoints.Fresh(Observed, now, 0, 1200);
+        internal bool HasNewerRecord(double timestamp) => timestamp > Anchor + (Maintenance ? 1 : 15);
     }
 
     internal static async Task<JsonDocument> Fetch(string dc, CancellationToken token)
@@ -87,18 +92,34 @@ internal static class NestSource
         return output;
     }
 
-    internal static ConcurrentDictionary<string, double> Deaths(JsonElement root, string dc, double now)
+    internal static Dictionary<string, Timer> Timers(JsonElement root, string dc, double now)
     {
-        var result = new ConcurrentDictionary<string, double>(StringComparer.Ordinal);
+        var result = new Dictionary<string, Timer>(StringComparer.Ordinal);
         if (!Current(root, dc, now, out var observed) || !Object(root, "worlds", out var worlds)) return result;
         foreach (var world in worlds.EnumerateObject())
+        {
+            if (world.Value.ValueKind != JsonValueKind.Object) continue;
             foreach (var hunt in world.Value.EnumerateObject())
+            {
+                if (hunt.Value.ValueKind != JsonValueKind.Object) continue;
+                string key = hunt.Name + "|" + world.Name;
                 foreach (var line in hunt.Value.EnumerateObject())
                 {
+                    if (!uint.TryParse(line.Name, NumberStyles.None, CultureInfo.InvariantCulture, out uint instance) || instance > 9) continue;
+                    string? type = Text(line.Value, "anchorType");
+                    double anchor = Number(line.Value, "anchor");
                     double death = Number(line.Value, "kill");
-                    if (Text(line.Value, "anchorType") == "kill" && death > 0 && death <= observed + 5)
-                        result.AddOrUpdate(hunt.Name + "|" + world.Name, death, (_, prior) => Math.Max(prior, death));
+                    double opens = Number(line.Value, "start");
+                    double ends = Number(line.Value, "end");
+                    if (type is not ("kill" or "reboot") || anchor <= 0 || anchor > observed + 5 || opens < anchor || ends < opens ||
+                        death < 0 || death > observed + 5 || (type == "kill" && (death <= 0 || Math.Abs(anchor - death) > 15))) continue;
+                    // The board shows one row per world. Preserve the most recent line's cycle.
+                    if (!result.TryGetValue(key, out var previous) || anchor > previous.Anchor ||
+                        (anchor == previous.Anchor && opens > previous.OpensAt))
+                        result[key] = new(observed, anchor, death, opens, ends, type == "reboot");
                 }
+            }
+        }
         return result;
     }
 }

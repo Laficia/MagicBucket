@@ -56,8 +56,8 @@ public sealed partial class Plugin
     private string HuntGateText(HuntData hunt, string world)
     {
         var death = hunt.worlds.FirstOrDefault(entry => entry.world == world);
-        if (death == null || death.lastDeath <= 0) return "暂无本服冷却记录";
-        var gate = CalcState(hunt, death.lastDeath, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        if (death == null) return "暂无本服冷却记录";
+        var gate = CalcState(hunt, death, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         return gate.State switch
         {
             "open" => $"已开闸 · {gate.Pct:F0}%",

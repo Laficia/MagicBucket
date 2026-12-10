@@ -174,8 +174,8 @@ public sealed partial class Plugin
     {
         var result = new ConditionWorld { Name = world, Detail = "无击杀记录" };
         var record = hunt?.worlds.FirstOrDefault(item => item.world == world);
-        if (hunt == null || record == null || record.lastDeath <= 0) return result;
-        var state = CalcState(hunt, record.lastDeath, now);
+        if (hunt == null || record == null) return result;
+        var state = CalcState(hunt, record, now);
         result.Ready = state.State is "open" or "over";
         result.Detail = state.State switch
         {

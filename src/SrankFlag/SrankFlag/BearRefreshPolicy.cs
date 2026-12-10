@@ -15,8 +15,20 @@ internal static class BearRefreshPolicy
     internal static bool UsesMainSite(string dc)=>string.Equals(dc,"豆豆柴",StringComparison.Ordinal);
     internal static bool CanStart(string dc,bool manual,TimeSpan sinceLastFetch)
         => (manual||UsesMainSite(dc))&&sinceLastFetch>=(manual?TimeSpan.FromSeconds(10):TimeSpan.FromMinutes(15));
+    internal static bool UseSharedDuringBackoff(string dc, bool manual, DateTime now, DateTime blockedUntil)
+        => manual && !UsesMainSite(dc) && now < blockedUntil;
     internal static bool IsCanceled(JsonElement value)=>value.ValueKind==JsonValueKind.True||
         (value.ValueKind==JsonValueKind.Number&&value.TryGetDouble(out double number)&&number!=0);
+    internal static bool IsFreshMainSite(JsonElement data, string dc, double now)
+    {
+        return data.ValueKind == JsonValueKind.Object &&
+            data.TryGetProperty("dc", out var datacenter) && datacenter.ValueKind == JsonValueKind.String && datacenter.GetString() == dc &&
+            data.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.String && source.GetString() == "tracker" &&
+            data.TryGetProperty("trackerStatus", out var status) && status.ValueKind == JsonValueKind.Object &&
+            status.TryGetProperty("state", out var state) && state.ValueKind == JsonValueKind.String && state.GetString() is "ok" or "partial" &&
+            data.TryGetProperty("generated", out var generated) && generated.ValueKind == JsonValueKind.Number &&
+            generated.TryGetDouble(out double stamp) && double.IsFinite(stamp) && stamp > 0 && stamp <= now + 5 && now - stamp <= 900;
+    }
     internal static (double Timestamp,bool Maintenance) MainSiteLatest(JsonElement rows)
     {
         double latest=0;bool maintenance=false;

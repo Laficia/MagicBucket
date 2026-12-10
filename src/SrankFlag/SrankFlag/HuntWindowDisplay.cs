@@ -14,10 +14,17 @@ internal static class HuntWindowDisplay
         if(!double.IsFinite(lastDeath)||lastDeath<=0||!double.IsFinite(now))return ("unknown",0,0);
         double window=winH>=0?winH:48;
         double opens=OpenAt(lastDeath,cdH),ends=opens+window*3600;
+        return CalculateWindow(opens, ends, now);
+    }
+
+    internal static (string State, double Eta, double Pct) CalculateWindow(double opens, double ends, double now)
+    {
+        if (!double.IsFinite(opens) || !double.IsFinite(ends) || !double.IsFinite(now) || opens <= 0 || ends < opens)
+            return ("unknown", 0, 0);
         if(now<opens)return ("cd",opens-now,0);
         // Reaching the maximum respawn time does not close the gate. It stays
         // available at 100% until a new kill/maintenance record starts cooldown.
-        return ("open",Math.Max(0,ends-now),window>0?Math.Clamp((now-opens)/(window*3600)*100,0,100):100);
+        return ("open",Math.Max(0,ends-now),ends>opens?Math.Clamp((now-opens)/(ends-opens)*100,0,100):100);
     }
 
     internal static string Countdown(double seconds)

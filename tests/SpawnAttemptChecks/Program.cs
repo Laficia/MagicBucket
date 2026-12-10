@@ -156,9 +156,10 @@ try
         {"source":"nest","dc":"莫古力","observedAt":2000,
          "maps":{"Nandi":{"territory":135,"points":[[20,25],[22,21]]}},
          "worlds":{"白银乡":{"Nandi":{
-           "1":{"anchor":1200,"kill":1200,"anchorType":"kill","excluded":{"1":"A"}},
-           "2":{"anchor":1310,"kill":1310,"anchorType":"kill","excluded":{"2":"B"}}
-         }}}}
+           "1":{"anchor":1200,"kill":1200,"anchorType":"kill","start":1990,"end":2300,"excluded":{"1":"A"}},
+           "2":{"anchor":1310,"kill":1310,"anchorType":"kill","start":2110,"end":2300,"excluded":{"2":"B"}}
+         }},"神拳痕":{"Nandi":{"0":{"anchor":1750,"kill":0,"anchorType":"reboot","start":2310,"end":2650}}},
+          "白金幻象":{"Nandi":{"0":{"anchor":1750,"kill":1750,"anchorType":"kill","start":0,"end":2650}}}}}
         """);
     var nestLocation = new SpawnLocation("白银乡", 135, 0);
     var feed = nest.RootElement;
@@ -170,6 +171,12 @@ try
     var secondLine = NestSource.ParseMap(feed, "莫古力", nestLocation with { Instance = 2 }, "Nandi", "拉诺西亚高地", 1310, 2000);
     Check(secondLine?.Points is [{ Kind: SpawnPointKind.Remaining }, { Kind: SpawnPointKind.Excluded }], "another line's exclusion stays separate");
     Check(firstLine?.Current(2000, 1260) == false && firstLine.Current(2721, 1200) == false, "new round and expired snapshot are rejected");
+    var timers = NestSource.Timers(feed, "莫古力", 2000);
+    Check(timers["Nandi|白银乡"] is { Anchor: 1310, OpensAt: 2110, EndsAt: 2300, Maintenance: false }, "use the exact window of the most recent valid instance");
+    Check(timers["Nandi|神拳痕"] is { Anchor: 1750, Death: 0, OpensAt: 2310, Maintenance: true }, "maintenance window works before any recorded kill");
+    Check(!timers.ContainsKey("Nandi|白金幻象"), "an absent window cannot imply open");
+    Check(!timers["Nandi|白银乡"].HasNewerRecord(1313) && timers["Nandi|白银乡"].HasNewerRecord(1400), "fresh local kills supersede a previous Nest cycle");
+    Check(!timers["Nandi|白银乡"].Current(3201) && NestSource.Timers(feed, "豆豆柴", 2000).Count == 0, "reject expired or wrong-datacenter timers");
     Console.WriteLine($"PASS: {passed} attempt, spawn map and viewport checks.");
 }
 finally { directory.Delete(true); }
