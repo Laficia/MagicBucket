@@ -152,6 +152,24 @@ try
     }
     Check(SpawnAssistViewport.Visible(rowEnds.AsSpan(0, 1), 200, 50) == (1, 1) &&
         SpawnAssistViewport.Visible([], 0, 80) == (0, 0), "shrinking and empty list leave no orphan rows");
+    using var nest = System.Text.Json.JsonDocument.Parse("""
+        {"source":"nest","dc":"莫古力","observedAt":2000,
+         "maps":{"Nandi":{"territory":135,"points":[[20,25],[22,21]]}},
+         "worlds":{"白银乡":{"Nandi":{
+           "1":{"anchor":1200,"kill":1200,"anchorType":"kill","excluded":{"1":"A"}},
+           "2":{"anchor":1310,"kill":1310,"anchorType":"kill","excluded":{"2":"B"}}
+         }}}}
+        """);
+    var nestLocation = new SpawnLocation("白银乡", 135, 0);
+    var feed = nest.RootElement;
+    Check(NestSource.Lines(feed, "莫古力", nestLocation, "Nandi", 2000).SequenceEqual(new uint[] { 1, 2 }), "discover exact remote lines");
+    Check(NestSource.Lines(feed, "莫古力", nestLocation with { Territory = 99 }, "Nandi", 2000).Length == 0, "wrong territory has no Nest lines");
+    Check(NestSource.ParseMap(feed, "莫古力", nestLocation, "Nandi", "拉诺西亚高地", 0, 2000) == null, "uninstanced does not adopt either line");
+    var firstLine = NestSource.ParseMap(feed, "莫古力", nestLocation with { Instance = 1 }, "Nandi", "拉诺西亚高地", 1210, 2000);
+    Check(firstLine?.Points is [{ Kind: SpawnPointKind.Excluded }, { Kind: SpawnPointKind.Remaining }], "minor cross-source timestamp skew stays in round");
+    var secondLine = NestSource.ParseMap(feed, "莫古力", nestLocation with { Instance = 2 }, "Nandi", "拉诺西亚高地", 1310, 2000);
+    Check(secondLine?.Points is [{ Kind: SpawnPointKind.Remaining }, { Kind: SpawnPointKind.Excluded }], "another line's exclusion stays separate");
+    Check(firstLine?.Current(2000, 1260) == false && firstLine.Current(2721, 1200) == false, "new round and expired snapshot are rejected");
     Console.WriteLine($"PASS: {passed} attempt, spawn map and viewport checks.");
 }
 finally { directory.Delete(true); }

@@ -71,7 +71,9 @@ public sealed partial class Plugin
         double death = PointMapLastDeath(origin.World, hunt);
         var lines = pointMapObservations.Concat(manualPointRows).Where(pair => pair.Key.World == origin.World && pair.Key.Hunt == hunt.en &&
             pair.Value.Observed <= seconds + 5 && seconds - pair.Value.Observed < 86400).Select(pair => pair.Key.Line)
-            .Concat(assistBearMap.KnownLines(origin.World, origin.Territory, now));
+            .Concat(assistBearMap.KnownLines(origin.World, origin.Territory, now))
+            .Concat(nestMaps.Where(pair => pair.Key.World == origin.World && pair.Key.Territory == origin.Territory &&
+                pair.Value.Current(seconds, NestKnownDeath(pair.Key, hunt))).Select(pair => pair.Key.Instance));
         if (current) lines = lines.Append(origin.Instance);
         if (selectedPointLine.HasValue) lines = lines.Append(selectedPointLine.Value);
         pointMapLines = lines.Distinct().Order().ToArray();
@@ -121,10 +123,18 @@ public sealed partial class Plugin
         srankData?.dcs.FirstOrDefault(dc => dc.worlds.Contains(world, StringComparer.Ordinal))?.hunts.FirstOrDefault(row => row.en == hunt.en)
             ?.worlds.FirstOrDefault(row => row.world == world)?.lastDeath ?? 0;
 
+    private double NestKnownDeath(SpawnLocation location, HuntData hunt) => location.Instance == 0
+        ? PointMapLastDeath(location.World, hunt) : BestPointObservation(location, hunt.en)?.Death ?? 0;
+
     private IReadOnlyList<SpawnMapPoint> ResolveHuntMapPoints(SpawnLocation location, HuntData hunt, DateTimeOffset now, out string source, bool history = false)
     {
         double death = PointMapLastDeath(location.World, hunt);
         long seconds = now.ToUnixTimeSeconds();
+        if (!history && nestMaps.TryGetValue(location, out var nest) && nest.Current(seconds, NestKnownDeath(location, hunt)))
+        {
+            source = "雀巢排点";
+            return nest.Points;
+        }
         if (BestPointObservation(location, hunt.en) is { } observed
             && (observed.Current(seconds, death) || history && observed.Reviewable(seconds, death))
             && liveMaps.TryGetValue(hunt.en, out var live))
@@ -228,6 +238,7 @@ public sealed partial class Plugin
         }
         if (ClassicUi) return;
         nativeHud?.TickHuntPointMap(huntMapBoard: huntPointMapOpen ? huntMapBoard : null, huntMapTextureProvider, FlagHuntMapMarker,
-            () => QueueNativeWindowClose(ClearHuntPointMap), cycleLine: CycleHuntPointMapLine, refreshPoints: RequestShownHuntMapPoints, toggleHistory: ToggleHuntMapHistory);
+            () => QueueNativeWindowClose(ClearHuntPointMap), cycleLine: CycleHuntPointMapLine,
+            refreshPoints: () => RequestShownHuntMapPoints(), refreshNest: () => RequestShownHuntMapPoints(nestOnly: true), toggleHistory: ToggleHuntMapHistory);
     }
 }

@@ -2901,6 +2901,11 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		case "refresh":
 			MaybeStartBearFetch(force:true,notify:true);
 			break;
+		case "雀巢":
+		case "nest":
+			if (huntPointMapOpen) RequestShownHuntMapPoints(nestOnly: true);
+			else MaybeStartBearFetch(force: true, notify: true, nestOnly: true);
+			break;
 		case "settings":
 			settingsWindowOpen = !settingsWindowOpen;
 			nativeHud?.SetSettingsWindowOpen(settingsWindowOpen);
@@ -8469,7 +8474,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		}
 	}
 
-	private void MaybeStartBearFetch(bool force, bool notify = false)
+	private void MaybeStartBearFetch(bool force, bool notify = false, bool nestOnly = false)
 	{
 		if (bearFetching)
 		{
@@ -8485,12 +8490,12 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		string dc = target.dc;
 		bool mainSite = BearRefreshPolicy.UsesMainSite(dc);
 		DateTime now = DateTime.UtcNow;
-		if (mainSite && !BearRefreshPolicy.CanStart(dc, force, now - lastBearFetch))
+		if ((mainSite || nestOnly) && !BearRefreshPolicy.CanStart(dc, force, now - lastBearFetch))
 		{
 			if (notify) Print("刷新间隔至少 10 秒，请稍后重试。");
 			return;
 		}
-		if (!mainSite)
+		if (!mainSite && !nestOnly)
 		{
 			if (!force) return;
 			DateTime next = BearRefreshPolicy.NextPublicRefresh(lastPublicBearFetchUtc,
@@ -8512,7 +8517,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		bearFetching = true;
 		bearNotify = notify;
 		lastBearFetch = now;
-		string origin = mainSite ? "主站" : "公开熊站";
+		string origin = nestOnly ? "雀巢" : mainSite ? "主站" : "公开熊站";
 		bearStatus = origin + "加载中…";
 		if (notify) Print($"开始刷新 {dc} · {origin}，完成后会提示。");
 		log.Information($"[SrankFlag.Bear] 开始加载：{dc} · {origin}");
@@ -8528,7 +8533,12 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			bool failed = false;
 			try
 			{
-				if (!mainSite)
+				if (nestOnly)
+				{
+					using var document = await NestSource.Fetch(dc, token).ConfigureAwait(false);
+					times = NestSource.Deaths(document.RootElement, dc, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+				}
+				else if (!mainSite)
 				{
 					var timers = await bearBulk.Value.FetchAsync(hunts, target.worlds, token, traffic).ConfigureAwait(false);
 					foreach (var (key, timer) in timers)
@@ -8574,18 +8584,18 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 					_ = framework.RunOnTick(() =>
 					{
 						if (cts.IsCancellationRequested) return;
-						if (!mainSite && failed)
+						if (!mainSite && !nestOnly && failed)
 						{
 							TimeSpan cooldown = BearRefreshPolicy.PublicFailureInterval;
 							if (traffic.RetryAfter > cooldown) cooldown = traffic.RetryAfter.Value;
 							DateTime until = DateTime.UtcNow + cooldown;
 							if (until > publicBearFailureUntilUtc) publicBearFailureUntilUtc = until;
 						}
-						if (!mainSite)
+						if (!mainSite && !nestOnly)
 							log.Information($"[SrankFlag.Bear] 公开熊站用量：{dc} · 会话 GET {traffic.SessionRequests} · 批量 POST {traffic.TimerRequests} · 逐条 0 · 请求正文 {traffic.UploadBytes} B · 响应解压后正文 {traffic.DecodedBytes} B");
 						if (generation != bearRequestGeneration) return;
 
-						if (!times.IsEmpty) ApplyBearResult(times, target, true, maintenance);
+						if (!times.IsEmpty) ApplyBearResult(times, target, !nestOnly, maintenance, nestOnly ? HistorySource.Nest : null);
 						bearFetching = false;
 						bearNotify = false;
 						int records = times.Values.Count(value => value > 0);
@@ -8831,7 +8841,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		}
 	}
 
-	private void ApplyBearResult(ConcurrentDictionary<string, double> map, SnapshotData? target=null,bool authoritative=false,IReadOnlyDictionary<string,double>? maintenance=null)
+	private void ApplyBearResult(ConcurrentDictionary<string, double> map, SnapshotData? target=null,bool authoritative=false,IReadOnlyDictionary<string,double>? maintenance=null,HistorySource? source=null)
 	{
 		SnapshotData snapshotData = target??srankData?.data;
 		if (snapshotData == null)
@@ -8866,7 +8876,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 						flag = true;
 						if(newer&&value>0)
 						{
-							if(!worldDeath.isMaint)history?.Add(huntData.cn,worldDeath.world,huntData.map,HistoryEventType.Kill,BearRefreshPolicy.UsesMainSite(snapshotData.dc)?HistorySource.MainSite:HistorySource.Bear,value);
+							if(!worldDeath.isMaint)history?.Add(huntData.cn,worldDeath.world,huntData.map,HistoryEventType.Kill,source ?? (BearRefreshPolicy.UsesMainSite(snapshotData.dc)?HistorySource.MainSite:HistorySource.Bear),value);
 							ClearTriggered(huntData.en,worldDeath.world,"击杀时间更新",value);
 							hashSet.Add(TrigKey(huntData.en,worldDeath.world));
 						}
@@ -8886,13 +8896,13 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		if(num>0){snapshotData.snapshot = DateTimeOffset.UtcNow.ToUnixTimeSeconds();lastBearOk = DateTime.UtcNow;}
 		SaveBearCache();
 		if(ReferenceEquals(snapshotData,srankData?.data))bearStatus = ((num == 0) ? $"暂未获取有效记录 · {DateTime.Now:HH:mm}" : $"已同步 {num} 条 · {DateTime.Now:HH:mm}");
-		NoteMainSiteOpenStates(snapshotData);
+		NoteMainSiteOpenStates(snapshotData, source);
 		SweepTriggeredByDeath();
 		if(BearRefreshPolicy.UsesMainSite(snapshotData.dc))ApplyRelayTriggered(hashSet);
 		nativeHud?.ForceHistoryRefresh();
 	}
 
-	private void NoteMainSiteOpenStates(SnapshotData d)
+	private void NoteMainSiteOpenStates(SnapshotData d, HistorySource? source = null)
 	{
 		if (history == null)
 		{
@@ -8934,7 +8944,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 					double winH = ((num3 != 0 && huntData.mt.Length >= 2) ? huntData.mt[1] : huntData.win);
 					string item = Calc(num2, num, num5, winH).State;
 					double eventTime = num2 + ((num5 > 0.0) ? num5 : 84.0) * 3600.0;
-					history.NoteOpenState(d.dc + "|" + huntData.en + "|" + worldDeath.world, item == "open", huntData.cn, worldDeath.world, huntData.map, eventTime,BearRefreshPolicy.UsesMainSite(d.dc)?HistorySource.MainSite:HistorySource.Bear);
+					history.NoteOpenState(d.dc + "|" + huntData.en + "|" + worldDeath.world, item == "open", huntData.cn, worldDeath.world, huntData.map, eventTime,source ?? (BearRefreshPolicy.UsesMainSite(d.dc)?HistorySource.MainSite:HistorySource.Bear));
 				}
 			}
 		}

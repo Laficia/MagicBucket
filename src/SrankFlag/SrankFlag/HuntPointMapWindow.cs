@@ -32,7 +32,7 @@ internal sealed record HuntPointMapBoard(string Title, HuntMapTexture? Texture, 
 }
 
 internal sealed class HuntPointMapWindow(Action closed, Action<SpawnMapPoint> flag, ITextureProvider textures, Action<string> log,
-    Action cycleLine, Action openClassic, Action refreshPoints, Action toggleHistory) : ResponsiveAddon
+    Action cycleLine, Action openClassic, Action refreshPoints, Action refreshNest, Action toggleHistory) : ResponsiveAddon
 {
     private sealed class Pin : ButtonBase
     {
@@ -74,7 +74,7 @@ internal sealed class HuntPointMapWindow(Action closed, Action<SpawnMapPoint> fl
     private bool pinAtlasFailed;
     private Task<IDalamudTextureWrap>? pendingTexture;
     private ThemedTextNode? title, description, refreshStatus;
-    private TextButtonNode? previous, next, flagButton, changeLine, classic, refresh, history;
+    private TextButtonNode? previous, next, flagButton, changeLine, classic, refresh, nest, history;
     private Vector2 lastSize, loadedSize;
     private string? loadedPath;
     private bool textureFailed;
@@ -95,6 +95,7 @@ internal sealed class HuntPointMapWindow(Action closed, Action<SpawnMapPoint> fl
         changeLine = Button("切换分线", cycleLine);
         classic = Button("原版窗口", openClassic);
         refresh = Button("获取最新排点", refreshPoints);
+        nest = Button("雀巢排点", refreshNest);
         history = Button("查看历史排点", toggleHistory);
         base.OnSetup(addon, values);
         PrepareMap();
@@ -190,7 +191,7 @@ internal sealed class HuntPointMapWindow(Action closed, Action<SpawnMapPoint> fl
     private void Layout()
     {
         if (background == null || title == null || description == null || refreshStatus == null || previous == null || next == null ||
-            flagButton == null || changeLine == null || classic == null || refresh == null || history == null) return;
+            flagButton == null || changeLine == null || classic == null || refresh == null || nest == null || history == null) return;
         lastSize = Size;
         var origin = ContentStartPosition;
         bool ready = loadedPath != null && loadedSize.X > 0 && loadedSize.Y > 0;
@@ -218,6 +219,7 @@ internal sealed class HuntPointMapWindow(Action closed, Action<SpawnMapPoint> fl
             actionPosition.X += button.Width + 6;
         }
         PlaceAction(refresh);
+        PlaceAction(nest);
         PlaceAction(classic);
         history.IsVisible = !string.IsNullOrEmpty(board?.HistoryLabel);
         if (history.IsVisible)

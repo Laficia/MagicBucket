@@ -136,7 +136,7 @@ public sealed partial class Plugin
                 ImGui.TableNextColumn(); ImGui.TextUnformatted(row.ServerName);
                 ImGui.TableNextColumn();
                 ImGui.TextUnformatted((row.EventType == HistoryEventType.Kill ? "击杀" : "出生") + " · " +
-                    (row.Source == HistorySource.Sonar ? "Sonar" : row.Source == HistorySource.Bear ? "熊站" : "主站"));
+                    (row.Source switch { HistorySource.Sonar => "Sonar", HistorySource.Bear => "熊站", HistorySource.Nest => "雀巢", _ => "主站" }));
             }
         }
         finally { ImGui.EndTable(); }

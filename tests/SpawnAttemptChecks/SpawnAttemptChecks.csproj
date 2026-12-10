@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="../../src/SrankFlag/SrankFlag/SpawnAttemptJournal.cs" Link="SpawnAttemptJournal.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/SpawnMapPoints.cs" Link="SpawnMapPoints.cs" />
+    <Compile Include="../../src/SrankFlag/SrankFlag/NestSource.cs" Link="NestSource.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/AssistBearMap.cs" Link="AssistBearMap.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/SpawnAssistViewport.cs" Link="SpawnAssistViewport.cs" />
   </ItemGroup>

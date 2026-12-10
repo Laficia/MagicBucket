@@ -4,5 +4,6 @@ public enum HistorySource
 {
 	MainSite,
 	Sonar,
-	Bear
+	Bear,
+	Nest
 }

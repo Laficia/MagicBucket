@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Text.Json;
 
 namespace SrankFlag;
 
@@ -11,6 +12,9 @@ public sealed partial class Plugin
 {
     private SpawnAttemptJournal? spawnAttemptJournal;
     private readonly AssistBearMap assistBearMap = new();
+    private readonly Dictionary<SpawnLocation, NestSource.Map> nestMaps = new();
+    private DateTimeOffset nextNestMapRequest;
+    private int nestMapGeneration;
     private static readonly Lazy<HttpClient> AssistMapClient = new(() => new HttpClient(new SocketsHttpHandler
     {
         AllowAutoRedirect = false, UseCookies = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5)
@@ -80,12 +84,71 @@ public sealed partial class Plugin
         RequestPointMapData(location, hunt, false);
     }
 
-    private void RequestShownHuntMapPoints()
+    private void RequestShownHuntMapPoints(bool nestOnly = false)
     {
         if (VisiblePointMapRequestScope() is not { } location || (followPointMapLocation ? HuntAtLocation(location) : detailMapHunt) is not { } hunt)
         { Print("地图目标已变化，请在地图更新后重新选择。"); return; }
         historicalPointScope = null;
+        if (nestOnly)
+        {
+            var dc = srankData?.dcs.FirstOrDefault(item => item.worlds.Contains(location.World, StringComparer.Ordinal))?.dc;
+            if (dc == null) return;
+            var now = DateTimeOffset.UtcNow;
+            if (now < nextNestMapRequest) { Print("雀巢排点刚查询过，请稍后再试。"); return; }
+            nextNestMapRequest = now.AddSeconds(10);
+            assistMapNotice = (location, "正在读取雀巢排点…");
+            RefreshHuntPointBoard();
+            _ = FetchNestMap(location, hunt, dc, ++nestMapGeneration, cts.Token);
+            return;
+        }
+        nestMapGeneration++;
+        nestMaps.Remove(location);
         RequestPointMapData(location, hunt, true);
+    }
+
+    private async Task FetchNestMap(SpawnLocation location, HuntData hunt, string dc, int generation, CancellationToken token)
+    {
+        JsonDocument? document = null;
+        try
+        {
+            document = await NestSource.Fetch(dc, token).ConfigureAwait(false);
+            if (token.IsCancellationRequested) return;
+            await framework.RunOnFrameworkThread(() =>
+            {
+                if (token.IsCancellationRequested || generation != nestMapGeneration || VisiblePointMapRequestScope() != location) return;
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                var available = new List<SpawnLocation>();
+                foreach (uint line in NestSource.Lines(document.RootElement, dc, location, hunt.en, now))
+                {
+                    var scope = location with { Instance = line };
+                    var report = NestSource.ParseMap(document.RootElement, dc, scope, hunt.en, hunt.map, NestKnownDeath(scope, hunt), now);
+                    if (report == null) continue;
+                    nestMaps[scope] = report;
+                    available.Add(scope);
+                }
+                if (!followPointMapLocation && !selectedPointLine.HasValue && location.Instance == 0 &&
+                    available.Count > 0 && !available.Contains(location))
+                {
+                    location = available[0];
+                    selectedPointLine = location.Instance;
+                }
+                var row = available.Contains(location) ? nestMaps[location] : null;
+                assistMapNotice = (location, row == null ? "雀巢暂无本服本线的当轮排点" : $"雀巢排点已读取 · {row.Points.Count} 个点位");
+                RefreshHuntPointBoard();
+            });
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested)
+        {
+            log.Debug(ex, "[魔法水桶] 雀巢排点查询未完成");
+            await framework.RunOnFrameworkThread(() =>
+            {
+                if (generation != nestMapGeneration || VisiblePointMapRequestScope() != location) return;
+                assistMapNotice = (location, "雀巢排点暂时无法读取");
+                RefreshHuntPointBoard();
+            });
+        }
+        catch (OperationCanceledException) { }
+        finally { document?.Dispose(); }
     }
 
     private SpawnLocation? VisiblePointMapRequestScope() =>

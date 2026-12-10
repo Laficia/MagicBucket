@@ -794,7 +794,7 @@ internal sealed class NativeHudRuntime
 		}
 	}
 
-	internal void TickHuntPointMap(HuntPointMapBoard? huntMapBoard, ITextureProvider textures, Action<SpawnMapPoint> flag, Action closed, Action cycleLine, Action refreshPoints, Action toggleHistory)
+	internal void TickHuntPointMap(HuntPointMapBoard? huntMapBoard, ITextureProvider textures, Action<SpawnMapPoint> flag, Action closed, Action cycleLine, Action refreshPoints, Action refreshNest, Action toggleHistory)
 	{
 		if (disposed || failed || (huntMapBoard == null && huntPointMapWindow == null) || !InitReady()) return;
 		try
@@ -804,7 +804,7 @@ internal sealed class NativeHudRuntime
 				if (huntPointMapWindow?.IsOpen == true) huntPointMapWindow.CloseSilently();
 				return;
 			}
-			huntPointMapWindow ??= new HuntPointMapWindow(closed, flag, textures, log, cycleLine, mainActions.OpenClassic, refreshPoints, toggleHistory)
+			huntPointMapWindow ??= new HuntPointMapWindow(closed, flag, textures, log, cycleLine, mainActions.OpenClassic, refreshPoints, refreshNest, toggleHistory)
 			{
 				InternalName = "MagicBucketHuntPointMap", Title = "魔法水桶 · S 怪点位图", Size = new Vector2(530, 590)
 			};

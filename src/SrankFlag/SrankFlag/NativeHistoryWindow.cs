@@ -390,7 +390,7 @@ internal sealed class NativeHistoryWindow : ResponsiveAddon
             var record=s.Rows[i];row.Bg.Position=new Vector2(0,y);row.Bg.Size=new Vector2(w,24);
             row.Time.String=FormatTime(record.EventTime);row.Monster.String=record.MonsterName;row.Server.String=record.ServerName;row.Server.TextColor=ServerColors.ForWorld(record.ServerName);
             row.Event.String=record.EventType==HistoryEventType.Kill?"击杀":"出生";row.Event.TextColor=record.EventType==HistoryEventType.Kill?KillRed:SpawnGreen;
-            row.Source.String=record.Source switch {HistorySource.Sonar=>"Sonar",HistorySource.Bear=>"熊站",_=>"主站"};row.Source.TextColor=record.Source==HistorySource.Sonar?SonarGold:SiteGray;
+            row.Source.String=record.Source switch {HistorySource.Sonar=>"Sonar",HistorySource.Bear=>"熊站",HistorySource.Nest=>"雀巢",_=>"主站"};row.Source.TextColor=record.Source==HistorySource.Sonar?SonarGold:SiteGray;
             x=0;var texts=new[]{row.Time,row.Monster,row.Server,row.Event,row.Source};
             for(int j=0;j<texts.Length;j++){texts[j].Position=new Vector2(x+3,y+2);texts[j].Fit(widths[j]-6,12);x+=widths[j];}y+=26;
         }

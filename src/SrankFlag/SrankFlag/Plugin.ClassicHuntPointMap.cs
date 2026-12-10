@@ -82,6 +82,7 @@ public sealed partial class Plugin
         {
             if (!expanded || !open) return;
             if (ImGui.SmallButton("获取最新排点")) RequestShownHuntMapPoints();
+            if (NextClassicMapButton("雀巢排点")) RequestShownHuntMapPoints(nestOnly: true);
             if (NextClassicMapButton("原生窗口"))
             {
                 SetClassicUi(false);
