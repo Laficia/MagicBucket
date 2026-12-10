@@ -7,10 +7,10 @@
 在卫月的「设置 → 第三方插件库」添加以下地址，刷新后搜索 **魔法水桶**。
 
 ```text
-https://raw.githubusercontent.com/Laficia/MagicBucket/main/repo.json
+https://raw.githubusercontent.com/Laficia/DalamudPlugins/main/pluginmaster.json
 ```
 
-已经使用 [Laficia 合并订阅](https://raw.githubusercontent.com/Laficia/RankA-helper/main/pluginmaster.json) 的玩家可以在该订阅里安装。安装后输入 `/水桶` 或 `/srankflag` 打开主窗口。
+原单独订阅 `https://raw.githubusercontent.com/Laficia/MagicBucket/main/repo.json` 与旧合并订阅仍保持兼容同步。安装后输入 `/水桶` 或 `/srankflag` 打开主窗口。
 
 [使用指南](docs/USER_GUIDE.zh-CN.md) · [下载安装包](https://github.com/Laficia/MagicBucket/releases/latest)
 
