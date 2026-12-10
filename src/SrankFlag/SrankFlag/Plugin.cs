@@ -907,21 +907,19 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 
 	private DateTime lastRestartFetch = DateTime.MinValue;
 
-	private const string PointsSnapshotApi = "http://119.29.119.179/api/tracker-points/snapshot";
+	private const string PointsSnapshotApi = "https://119.29.119.179/api/tracker-points/snapshot";
 
 	private static readonly TimeSpan PointsInterval = TimeSpan.FromSeconds(60L);
 
 	private readonly Dictionary<string, LiveMap> liveMaps = new Dictionary<string, LiveMap>(StringComparer.Ordinal);
 
-	private readonly Dictionary<string, Dictionary<int, char>> liveStates = new Dictionary<string, Dictionary<int, char>>(StringComparer.Ordinal);
+	private JsonElement pointRoundTimers;
 
 	private DateTime lastPointsFetch = DateTime.MinValue;
 
 	private bool pointsFetching;
 
 	private double pointsUpdatedAt;
-
-	private string pointsStatus = "排点未同步";
 
 	private bool pointsProbeLogged;
 
@@ -1376,22 +1374,16 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		catch
 		{
 		}
-		bool flag = PointHunts.Contains(job.HuntCn) && !NoPointHunts.Contains(job.HuntCn);
+		uint line = (uint)Math.Max(0, HuntLineOverride(job.HuntEn, job.World));
 		List<Pt> greens = new List<Pt>();
 		if (job.HuntCn == "顾尼图")
 		{
 			greens.Add(GounituPt);
 		}
-		else if (flag)
+		else if (srankData?.data?.hunts.FirstOrDefault(hunt => hunt.en == job.HuntEn) is { } hunt)
 		{
-			List<Pt> list = LiveGreens(job.HuntEn, job.World);
-			List<Pt> source = HuntPoints(srankData?.points.GetValueOrDefault(job.HuntEn), job.World);
-			List<Pt> list2 = source.Where((Pt q) => q.S == 'g').ToList();
-			greens = ((list != null && list.Count > 0) ? list : list2);
-			if (greens.Count == 0)
-			{
-				greens = source.Where((Pt q) => q.S != 'b').Take(1).ToList();
-			}
+			greens = GreensFor(hunt, job.World, out var scope, out _, request: true);
+			line = scope?.Instance ?? line;
 		}
 		autoJobGreens = greens;
 		string text = AutoTriggerHint(job.HuntCn, job.Map);
@@ -1422,26 +1414,33 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			Print("[自动前往] 还在战斗状态，先等脱战再出发（最多 20 秒）");
 			WaitUntilOr(() => !AutoInCombat(), () =>
 			{
-				AutoDepart(job, greens);
+				AutoDepart(job, greens, line);
 			}, () =>
 			{
-				AutoDepart(job, greens);
+				AutoDepart(job, greens, line);
 			}, 40);
 		}
 		else
 		{
-			AutoDepart(job, greens);
+			AutoDepart(job, greens, line);
 		}
 	}
 
-	private void AutoDepart(AutoJob job, List<Pt> greens)
+	private void AutoDepart(AutoJob job, List<Pt> greens, uint line)
 	{
 		try
 		{
+			if (job.HuntCn != "顾尼图" && srankData?.data?.hunts.FirstOrDefault(hunt => hunt.en == job.HuntEn) is { } currentHunt)
+			{
+				greens = GreensFor(currentHunt, job.World, out var scope, out _);
+				line = scope?.Instance ?? line;
+				autoJobGreens = greens;
+				autoHasRoute = greens.Count > 0;
+			}
 			if (greens.Count > 0)
 			{
 				Pt pt = greens[0];
-				GotoResult gotoResult = Goto(job.Map, pt.X, pt.Y, job.World, HuntLineOverride(job.HuntEn, job.World), job.HuntCn, nav: true, greens);
+				GotoResult gotoResult = Goto(job.Map, pt.X, pt.Y, job.World, (int)line, job.HuntCn, nav: true, greens);
 				if (!gotoResult.Ok)
 				{
 					AbortTravel(gotoResult.Message);
@@ -6954,17 +6953,10 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			{
 				MainPrimary(en, w);
 			},
-			GotoPoint = (string en, string w, float x, float y) =>
-			{
-				MainGotoPoint(en, w, x, y);
-			},
+			FlagPoint = MainFlagPoint,
 			GotoAetheryte = (string en, string w) =>
 			{
 				MainGotoAetheryte(en, w);
-			},
-			Flag = (string m, float x, float y) =>
-			{
-				Flag(m, x, y);
 			},
 			FlagAetheryte = (string m, string c) =>
 			{
@@ -7128,7 +7120,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 				mainHuntRow.ConditionRange = condition.Range;
 				mainHuntRow.Expanded = true;
 				mainHuntRow.HasPointMap = srankData?.points.ContainsKey(item.en) == true || liveMaps.ContainsKey(item.en);
-				List<Pt> list5 = GreensFor(item, item2);
+				List<Pt> list5 = GreensFor(item, item2, out var pointScope, out string pointSource, request: true);
 				ref string primaryLabel = ref mainHuntRow.PrimaryLabel;
 				string text2;
 				if (item.cn == "顾尼图")
@@ -7148,11 +7140,15 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 				string text3;
 				if (list5.Count > 0)
 				{
-					text3 = $"可踩绿点 {list5.Count} 个 · {pointsStatus}";
+					string lineLabel = pointScope is { Instance: > 0 } ? $" · {pointScope.Value.Instance}线" : "";
+					text3 = $"可踩绿点 {list5.Count} 个 · {pointSource}{lineLabel}";
 				}
 				else
 				{
-					text3 = (NoPointHunts.Contains(item.cn) ? "触发与点位无关 · 到大水晶等刷新" : "");
+					text3 = NoPointHunts.Contains(item.cn) ? "触发与点位无关 · 到大水晶等刷新"
+						: PointHunts.Contains(item.cn) && item.cn != "顾尼图"
+							? pointSource.Length == 0 ? "暂无限定排点" : $"{pointSource} · 当前无可踩点"
+							: "";
 				}
 				pointsHint = text3;
 				if (item.tips.Length != 0)
@@ -7176,7 +7172,8 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 						{
 							Label = $"◈ ({pt.X:0.0}, {pt.Y:0.0})",
 							X = pt.X,
-							Y = pt.Y
+							Y = pt.Y,
+							Instance = pointScope?.Instance ?? 0
 						});
 					}
 					mainHuntRow.Points.Add(new MainPointRow
@@ -7250,7 +7247,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			nativeHud?.ForceMainRefresh();
 			return;
 		}
-		List<Pt> list = GreensFor(h, world);
+		List<Pt> list = GreensFor(h, world, out var pointScope, out _, request: true);
 		bool flag = DiscardMaps.ContainsKey(h.map);
 		bool flag2 = list.Count > 0;
 		if (h.cn == "顾尼图")
@@ -7262,7 +7259,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		if (flag2)
 		{
 			Pt pt = list[0];
-			GotoResult gotoResult = Goto(h.map, pt.X, pt.Y, world, HuntLineOverride(h.en, world), h.cn, nav: true, list);
+			GotoResult gotoResult = Goto(h.map, pt.X, pt.Y, world, (int)(pointScope?.Instance ?? 0), h.cn, nav: true, list);
 			Print("[" + h.cn + "] " + gotoResult.Message);
 			return;
 		}
@@ -7281,30 +7278,32 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		}, 240);
 	}
 
-	private List<Pt> GreensFor(HuntData h, string world)
+	private List<Pt> GreensFor(HuntData hunt, string world, out SpawnLocation? scope, out string source, bool request = false)
 	{
-		if (!PointHunts.Contains(h.cn) || NoPointHunts.Contains(h.cn))
-		{
-			return new List<Pt>();
-		}
-		return LiveGreens(h.en, world) ?? (from q in HuntPoints(srankData.points.GetValueOrDefault(h.en), world)
-			where q.S == 'g'
-			select q).ToList();
+		scope = null;
+		source = "";
+		if (!PointHunts.Contains(hunt.cn) || NoPointHunts.Contains(hunt.cn) || hunt.cn == "顾尼图") return [];
+		scope = PreferredPointScope(hunt, world);
+		if (scope is not { } location) return [];
+		if (request) RequestPointMapData(location, hunt, false);
+		var points = ResolveHuntMapPoints(location, hunt, DateTimeOffset.UtcNow, out var origin);
+		if (origin == "静态候选点") return [];
+		source = origin;
+		return points.Where(point => point.Kind == SpawnPointKind.Remaining)
+			.Select(point => new Pt(point.Id, point.X, point.Y, 'g')).ToList();
 	}
 
-	private void MainGotoPoint(string en, string world, float x, float y)
+	private void MainFlagPoint(string en, string world, uint instance, float x, float y)
 	{
-		SnapshotData snapshotData = srankData?.data;
-		if (snapshotData != null)
+		if (srankData?.data?.hunts.FirstOrDefault(hunt => hunt.en == en) is not { } hunt) return;
+		var route = GreensFor(hunt, world, out var scope, out _, request: true);
+		if (scope?.Instance != instance || !route.Any(point => Math.Abs(point.X - x) < 0.001f && Math.Abs(point.Y - y) < 0.001f))
 		{
-			HuntData huntData = snapshotData.hunts.FirstOrDefault((HuntData q) => q.en == en);
-			if (huntData != null)
-			{
-				List<Pt> route = GreensFor(huntData, world);
-				GotoResult gotoResult = Goto(huntData.map, x, y, world, HuntLineOverride(en, world), huntData.cn, nav: true, route);
-				Print("[" + huntData.cn + "] " + gotoResult.Message);
-			}
+			Print("排点或线路已更新，请重新选择坐标。");
+			return;
 		}
+		var result = Flag(hunt.map, x, y);
+		if (!result.Ok) Print(result.Message);
 	}
 
 	private void MainGotoAetheryte(string en, string world)
@@ -8623,123 +8622,71 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 
 	private void MaybeStartPointsFetch(bool force)
 	{
-		if(!BearRefreshPolicy.UsesMainSite(currentDc))return;
-		if (pointsFetching || (!force && DateTime.UtcNow - lastPointsFetch < PointsInterval))
-		{
-			return;
-		}
+		if (!force && !huntPointMapOpen && mainExpandedKey.Length == 0) return;
+		if (pointsFetching || DateTime.UtcNow - lastPointsFetch < PointsInterval) return;
+		var datacenters = srankData?.dcs.SelectMany(dc => dc.worlds.Select(world => (world, dc.dc)))
+			.ToDictionary(row => row.world, row => row.dc, StringComparer.Ordinal);
+		if (datacenters == null || datacenters.Count == 0) return;
 		pointsFetching = true;
 		lastPointsFetch = DateTime.UtcNow;
 		Task.Run(async () =>
 		{
-			string err = null;
-			Dictionary<string, LiveMap> maps = new Dictionary<string, LiveMap>(StringComparer.Ordinal);
-			Dictionary<string, Dictionary<int, char>> states = new Dictionary<string, Dictionary<int, char>>(StringComparer.Ordinal);
+			var maps = new Dictionary<string, LiveMap>(StringComparer.Ordinal);
 			var observations = new Dictionary<(string World, string Hunt, uint Line), PointMapObservation>();
-			double updated = 0.0;
+			JsonElement roundTimers = default;
+			double verifiedAt = 0;
 			try
 			{
-				using HttpResponseMessage resp = await BearHttp.Value.GetAsync("http://119.29.119.179/api/tracker-points/snapshot").ConfigureAwait(continueOnCapturedContext: false);
-				resp.EnsureSuccessStatusCode();
-				using JsonDocument jsonDocument = JsonDocument.Parse(await resp.Content.ReadAsStringAsync().ConfigureAwait(continueOnCapturedContext: false));
-				JsonElement rootElement = jsonDocument.RootElement;
-				if (rootElement.TryGetProperty("maps", out var value) && value.ValueKind == JsonValueKind.Object)
-				{
-					foreach (JsonProperty item in value.EnumerateObject())
+				using var response = await BearHttp.Value.GetAsync(PointsSnapshotApi, cts.Token).ConfigureAwait(false);
+				response.EnsureSuccessStatusCode();
+				using var document = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(cts.Token).ConfigureAwait(false));
+				var root = document.RootElement;
+				verifiedAt = SpawnMapPoints.VerifiedAt(root, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+				if (root.TryGetProperty("timers", out var timers) && timers.ValueKind == JsonValueKind.Object) roundTimers = timers.Clone();
+				if (root.TryGetProperty("maps", out var geometries) && geometries.ValueKind == JsonValueKind.Object)
+					foreach (var item in geometries.EnumerateObject())
 					{
-						LiveMap liveMap = new LiveMap();
-						if (item.Value.TryGetProperty("version", out var version) && version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out var geometryVersion))
-							liveMap.version = geometryVersion;
-						if (item.Value.TryGetProperty("pointIds", out var value2))
-						{
-							liveMap.ids = ReadInts(value2);
-						}
-						if (item.Value.TryGetProperty("pts", out var value3))
-						{
-							liveMap.pts = ReadPts(value3);
-						}
-						if (item.Value.TryGetProperty("bmob", out var value4))
-						{
-							liveMap.bmob = ReadInts(value4);
-						}
-						if (liveMap.ids.Length != 0)
-						{
-							maps[item.Name] = liveMap;
-						}
+						var data = item.Value;
+						if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("version", out var version) ||
+							version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var ver) ||
+							!data.TryGetProperty("pointIds", out var ids) || !data.TryGetProperty("pts", out var coordinates) ||
+							!data.TryGetProperty("bmob", out var bmob)) continue;
+						var map = new LiveMap { version = ver, ids = ReadInts(ids), pts = ReadPts(coordinates), bmob = ReadInts(bmob) };
+						if (map.ids.Length > 0 && map.ids.Length == map.pts.Length) maps[item.Name] = map;
 					}
-				}
-				if (rootElement.TryGetProperty("rows", out var value5) && value5.ValueKind == JsonValueKind.Array)
-				{
-					foreach (JsonElement item2 in value5.EnumerateArray())
+				if (root.TryGetProperty("rows", out var rows) && rows.ValueKind == JsonValueKind.Array)
+					foreach (var row in rows.EnumerateArray())
 					{
-						if (item2.ValueKind == JsonValueKind.Object)
-						{
-							string text = (item2.TryGetProperty("world", out var value6) ? (value6.GetString() ?? "") : "");
-							string text2 = (item2.TryGetProperty("hunt", out var value7) ? (value7.GetString() ?? "") : "");
-							int num = ((!item2.TryGetProperty("line", out var value8) || value8.ValueKind != JsonValueKind.Number) ? 1 : value8.GetInt32());
-							if (MainSiteWorld(text) && text2.Length != 0)
-							{
-								Dictionary<int, char> dictionary = new Dictionary<int, char>();
-								if (item2.TryGetProperty("points", out var value9) && value9.ValueKind == JsonValueKind.Object)
-								{
-									foreach (JsonProperty item3 in value9.EnumerateObject())
-									{
-										if (int.TryParse(item3.Name, out var result) && item3.Value.ValueKind == JsonValueKind.Object && item3.Value.TryGetProperty("state", out var value10) && value10.ValueKind == JsonValueKind.True)
-										{
-											bool flag = item3.Value.TryGetProperty("verified", out var value11) && value11.ValueKind == JsonValueKind.True;
-											bool flag2 = item3.Value.TryGetProperty("admin", out var value12) && value12.ValueKind == JsonValueKind.True;
-											Dictionary<int, char> dictionary2 = dictionary;
-											int key = result;
-											char value13 = (flag2 ? 'a' : (flag ? 'r' : 'y'));
-											dictionary2[key] = value13;
-										}
-									}
-								}
-								states[text + "|" + text2 + "|" + num] = dictionary;
-								if (SpawnMapPoints.SiteInstance(item2, text2) is { } line && maps.TryGetValue(text2, out var geometry) &&
-									SpawnMapPoints.ParseObservation(item2, text, text2, line, geometry.version, geometry.ids) is { } observation)
-									observations[(text, text2, line)] = observation;
-							}
-						}
+						if (row.ValueKind != JsonValueKind.Object || !row.TryGetProperty("world", out var world) ||
+							world.ValueKind != JsonValueKind.String || !datacenters.TryGetValue(world.GetString()!, out var dc) ||
+							!row.TryGetProperty("hunt", out var hunt) || hunt.ValueKind != JsonValueKind.String) continue;
+						string en = hunt.GetString()!;
+						if (SpawnMapPoints.SiteInstance(row, en) is { } line && maps.TryGetValue(en, out var geometry) &&
+							SpawnMapPoints.ParseObservation(row, world.GetString()!, en, line, geometry.version, geometry.ids, dc) is { } observation)
+							observations[(world.GetString()!, en, line)] = observation;
 					}
-				}
-				if (rootElement.TryGetProperty("updatedAt", out var value14) && value14.ValueKind == JsonValueKind.Number)
-				{
-					updated = value14.GetDouble();
-				}
 			}
-			catch (Exception ex)
-			{
-				err = ex.Message;
-			}
-			framework.RunOnTick(() =>
+			catch (Exception ex) when (!cts.IsCancellationRequested) { verifiedAt = 0; log.Debug(ex, "[魔法水桶] 熊站排点快照暂不可用"); }
+			catch (OperationCanceledException) { return; }
+			if (cts.IsCancellationRequested) return;
+			_ = framework.RunOnTick(() =>
 			{
 				pointsFetching = false;
-				if (err != null)
-				{
-					pointsStatus = "排点同步失败";
-				}
-				else
+				if (cts.IsCancellationRequested) return;
+				if (maps.Count > 0)
 				{
 					liveMaps.Clear();
-					foreach (KeyValuePair<string, LiveMap> item4 in maps)
-					{
-						liveMaps[item4.Key] = item4.Value;
-					}
-					liveStates.Clear();
+					foreach (var (hunt, geometry) in maps) liveMaps[hunt] = geometry;
 					pointMapObservations = observations;
-					foreach (KeyValuePair<string, Dictionary<int, char>> item5 in states)
-					{
-						liveStates[item5.Key] = item5.Value;
-					}
-					pointsUpdatedAt = ((updated > 0.0) ? updated : ((double)DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
-					pointsStatus = "排点 " + DateTimeOffset.FromUnixTimeSeconds((long)pointsUpdatedAt).ToLocalTime().ToString("HH:mm");
-					if (!pointsProbeLogged)
-					{
-						pointsProbeLogged = true;
-						log.Info($"[SrankFlag] 实时排点已接入：{liveMaps.Count} 张图 / {liveStates.Count} 条服·线");
-					}
 				}
+				pointRoundTimers = roundTimers;
+				pointsUpdatedAt = verifiedAt;
+				if (!pointsProbeLogged && verifiedAt > 0)
+				{
+					pointsProbeLogged = true;
+					log.Info($"[SrankFlag] 实时排点已接入：{liveMaps.Count} 张图 / {pointMapObservations.Count} 条服·线");
+				}
+				RefreshPointViews();
 			});
 		});
 	}
@@ -8789,62 +8736,6 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			}
 		}
 		return list.ToArray();
-	}
-
-	private List<Pt>? LiveGreens(string huntEn, string world)
-	{
-		if (liveMaps.Count == 0)
-		{
-			return null;
-		}
-		if (!liveMaps.TryGetValue(huntEn, out LiveMap value) || value.ids.Length == 0)
-		{
-			return null;
-		}
-		int num = BestPointLine(world);
-		Dictionary<int, char> dictionary = null;
-		Dictionary<int, char> value3;
-		if (liveStates.TryGetValue(world + "|" + huntEn + "|" + num, out Dictionary<int, char> value2))
-		{
-			dictionary = value2;
-		}
-		else if (num != 1 && liveStates.TryGetValue(world + "|" + huntEn + "|1", out value3))
-		{
-			dictionary = value3;
-		}
-		if (dictionary == null)
-		{
-			return null;
-		}
-		HashSet<int> hashSet = new HashSet<int>(value.bmob);
-		List<Pt> list = new List<Pt>();
-		for (int i = 0; i < value.ids.Length; i++)
-		{
-			int num2 = value.ids[i];
-			if (!hashSet.Contains(num2) && !dictionary.ContainsKey(num2))
-			{
-				float[] array = ((i < value.pts.Length) ? value.pts[i] : new float[2]);
-				list.Add(new Pt(num2, array[0], array[1], 'g'));
-			}
-		}
-		return list;
-	}
-
-	private int BestPointLine(string world)
-	{
-		try
-		{
-			if (!string.Equals(CurrentWorldName(), world, StringComparison.OrdinalIgnoreCase))
-			{
-				return 1;
-			}
-			int currentInstance = (int)GetCurrentInstance();
-			return (currentInstance <= 0) ? 1 : currentInstance;
-		}
-		catch
-		{
-			return 1;
-		}
 	}
 
 	private void ApplyBearResult(ConcurrentDictionary<string, double> map, SnapshotData? target=null,bool authoritative=false,IReadOnlyDictionary<string,double>? maintenance=null,HistorySource? source=null)
@@ -8998,7 +8889,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		return new Vector4(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t, a.Z + (b.Z - a.Z) * t, 1f);
 	}
 
-	private void PointTiles(string map, string huntEn, string world, string huntCn, List<Pt> greens, float gap, int perRow = 0, float tileH = 28f)
+	private void PointTiles(string map, string huntEn, string world, string huntCn, uint line, List<Pt> greens, float gap, int perRow = 0, float tileH = 28f)
 	{
 		string text = huntEn + "|" + world;
 		bool flag = tilesExpanded.Contains(text);
@@ -9040,13 +8931,16 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			ImGui.PushStyleColor(ImGuiCol.Text, col);
 			if (ImGui.Button(pt.Id.ToString(), new Vector2(42f, tileH)))
 			{
-				Flag(map, pt.X, pt.Y);
+				MainFlagPoint(huntEn, world, line, pt.X, pt.Y);
 			}
 			ImGui.PopStyleColor(5);
 			ImGui.PopStyleVar();
 			if (ImGui.IsItemHovered() && ImGui.IsMouseClicked(ImGuiMouseButton.Right))
 			{
-				NavTo(map, pt.X, pt.Y, "", huntCn);
+				if (CurrentSpawnLocation() is { } here && here == new SpawnLocation(world, PointTerritory(srankData.data.hunts.First(hunt => hunt.en == huntEn)), line))
+					NavTo(map, pt.X, pt.Y, "", huntCn);
+				else
+					Print("请先前往该服务器和线路，再飞行寻路。");
 			}
 			if (ImGui.IsItemHovered())
 			{
@@ -9123,80 +9017,6 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			'a' => "管理员排除",
 			_ => "B怪点",
 		};
-	}
-
-	private static List<Pt> HuntPoints(PointSet? ps, string world)
-	{
-		List<Pt> list = new List<Pt>();
-		if (ps == null)
-		{
-			return list;
-		}
-		PointFlags pointFlags = (ps.w.TryGetValue(world, out PointFlags value) ? value : null);
-		for (int i = 0; i < ps.ids.Length; i++)
-		{
-			int num = ps.ids[i];
-			float[] array = ((i < ps.pts.Length) ? ps.pts[i] : new float[2]);
-			int num2;
-			if (!ps.bm.Contains(num))
-			{
-				bool? flag;
-				if (pointFlags == null)
-				{
-					flag = null;
-				}
-				else
-				{
-					int[] a = pointFlags.a;
-					flag = ((a != null) ? new bool?(a.Contains(num)) : ((bool?)null));
-				}
-				bool? flag2 = flag;
-				if (flag2 != true)
-				{
-					bool? flag3;
-					if (pointFlags == null)
-					{
-						flag3 = null;
-					}
-					else
-					{
-						int[] r = pointFlags.r;
-						flag3 = ((r != null) ? new bool?(r.Contains(num)) : ((bool?)null));
-					}
-					flag2 = flag3;
-					if (flag2 != true)
-					{
-						bool? flag4;
-						if (pointFlags == null)
-						{
-							flag4 = null;
-						}
-						else
-						{
-							int[] y = pointFlags.y;
-							flag4 = ((y != null) ? new bool?(y.Contains(num)) : ((bool?)null));
-						}
-						flag2 = flag4;
-						num2 = ((flag2 == true) ? 121 : 103);
-					}
-					else
-					{
-						num2 = 114;
-					}
-				}
-				else
-				{
-					num2 = 97;
-				}
-			}
-			else
-			{
-				num2 = 98;
-			}
-			char s = (char)num2;
-			list.Add(new Pt(num, array[0], array[1], s));
-		}
-		return list;
 	}
 
 	private static string DecodeBuf(byte[] buf)
@@ -9712,11 +9532,11 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 				text5 = ((item6.Length > 0) ? item6 : data.worlds[0]);
 			}
 			List<Pt> list7 = new List<Pt>();
+			SpawnLocation? pointScope = null;
+			string pointSource = "";
 			if (flag12 && !flag13)
 			{
-				list7 = LiveGreens(h2.en, text5) ?? (from q in HuntPoints(srankData.points.GetValueOrDefault(h2.en), text5)
-					where q.S == 'g'
-					select q).ToList();
+				list7 = GreensFor(h2, text5, out pointScope, out pointSource, request: true);
 			}
 			bool flag14 = !flag13 && !flag11;
 			bool flag15 = list7.Count > 0;
@@ -9753,7 +9573,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 				else if (flag17)
 				{
 					Pt pt = list7[0];
-					GotoResult gotoResult = Goto(h2.map, pt.X, pt.Y, text5, HuntLineOverride(h2.en, text5), h2.cn, nav: true, list7);
+					GotoResult gotoResult = Goto(h2.map, pt.X, pt.Y, text5, (int)(pointScope?.Instance ?? 0), h2.cn, nav: true, list7);
 					Print("[" + h2.cn + "] " + gotoResult.Message);
 				}
 				else
@@ -9789,12 +9609,12 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 					{
 						text7 = (string.IsNullOrWhiteSpace(text5) ? ("开图并传送到「" + h2.map + "」的大水晶" + (flag16 ? "，落地后自动丢弃触发道具" : "")) : ($"跨服到 {text5}，落地后传「{h2.map}」的大水晶" + (flag16 ? "并丢弃触发道具" : "")));
 					}
-					ImGui.SetTooltip(text7 + PrepHint(h2.cn) + (flag17 ? $"\n可踩绿点 {list7.Count} · {pointsStatus}" : ""));
+					ImGui.SetTooltip(text7 + PrepHint(h2.cn) + (flag17 ? $"\n可踩绿点 {list7.Count} · {pointSource}" : ""));
 				}
 			}
 			if (flag15 && !flag14)
 			{
-				PointTiles(h2.map, h2.en, text5, h2.cn, list7, 10f);
+				PointTiles(h2.map, h2.en, text5, h2.cn, pointScope?.Instance ?? 0, list7, 10f);
 			}
 			else
 			{
@@ -9852,7 +9672,9 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 				{
 					bool flag19 = wsMap.TryGetValue(text10, out (WorldDeath, string, double, double, double) value4);
 					bool flag20 = text10 == text5;
-					List<Pt> list8 = ((flag19 & flag12) ? GreensOf(text10) : new List<Pt>());
+					SpawnLocation? rowPointScope = null;
+					List<Pt> list8 = flag19 && flag12
+						? GreensFor(h2, text10, out rowPointScope, out _) : [];
 					bool flag21 = list8.Count > num41;
 					int num45 = ((list8.Count != 0) ? ((!flag21 || tilesExpanded.Contains(h2.en + "|" + text10)) ? list8.Count : Math.Max(1, num41 - 1)) : 0);
 					int num46 = ((num45 != 0) ? ((int)Math.Ceiling((double)(num45 + (flag21 ? 1 : 0)) / (double)num41)) : 0);
@@ -9916,7 +9738,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 					{
 						float num50 = (float)num46 * 24f + (float)(num46 - 1) * 4f;
 						ImGui.SetCursorScreenPos(new Vector2(cursorScreenPos3.X + num39 + 8f, cursorScreenPos3.Y + (num47 - num50) / 2f));
-						PointTiles(h2.map, h2.en, text10, h2.cn, list8, 0f, num41, 24f);
+						PointTiles(h2.map, h2.en, text10, h2.cn, rowPointScope?.Instance ?? 0, list8, 0f, num41, 24f);
 					}
 					ImGui.SetCursorScreenPos(new Vector2(cursorScreenPos3.X, cursorScreenPos3.Y + num47));
 				}
@@ -9985,12 +9807,6 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 				ImGui.SetTooltip(ConditionForecast.LabelOf(h2.en) + "\n按本地现实时间推算，与 eorzea-weather / 熊站的条件计时器一致");
 			}
 			goto IL_1e1f;
-			List<Pt> GreensOf(string world)
-			{
-				return LiveGreens(h2.en, world) ?? (from q in HuntPoints(srankData.points.GetValueOrDefault(h2.en), world)
-					where q.S == 'g'
-					select q).ToList();
-			}
 			float RowTextTop(float fs)
 			{
 				return rowMidY - fs * 0.65f;

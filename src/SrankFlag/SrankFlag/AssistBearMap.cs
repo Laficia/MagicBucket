@@ -51,31 +51,38 @@ internal sealed class AssistBearMap
 
     internal void MarkSiteQuery(SpawnLocation key, DateTimeOffset now) => checkedSite[key] = now;
 
-    internal static async Task<(PointMapObservation? Row, TimeSpan Retry, string Notice, double Cutoff)> FetchSite(
-        HttpClient client, SpawnLocation key, string hunt, int version, int[] ids, CancellationToken token)
+    internal static async Task<(PointMapObservation? Row, TimeSpan Retry, string Notice, double Cutoff, bool Pending)> FetchSite(
+        HttpClient client, SpawnLocation key, string hunt, int version, int[] ids, CancellationToken token, string dc = "豆豆柴")
     {
-        string url = $"http://119.29.119.179/api/tracker-points?dc={Uri.EscapeDataString("豆豆柴")}&world={Uri.EscapeDataString(key.World)}&hunt={Uri.EscapeDataString(hunt)}&line={Math.Max(1u, key.Instance)}";
+        uint siteLine = Math.Max(1u, key.Instance);
+        string url = $"https://119.29.119.179/api/tracker-points?dc={Uri.EscapeDataString(dc)}&world={Uri.EscapeDataString(key.World)}&hunt={Uri.EscapeDataString(hunt)}&line={siteLine}";
         using var response = await client.GetAsync(url, token).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.TooManyRequests || response.Headers.RetryAfter != null)
         {
             var retry = response.Headers.RetryAfter;
             var delay = retry?.Delta ?? (retry?.Date - DateTimeOffset.UtcNow) ?? TimeSpan.FromMinutes(1);
-            return (null, TimeSpan.FromSeconds(Math.Max(15, delay.TotalSeconds)), "主站限流，未追加查询", 0);
+            return (null, TimeSpan.FromSeconds(Math.Max(15, delay.TotalSeconds)), "主站限流，稍后重试", 0, false);
         }
-        if (!response.IsSuccessStatusCode) return (null, TimeSpan.Zero, "主站暂不可用", 0);
+        if (!response.IsSuccessStatusCode) return (null, TimeSpan.Zero, "熊站排点暂不可用", 0, false);
         using var doc = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false));
         var root = doc.RootElement;
-        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("pending", out var pending) && pending.ValueKind == JsonValueKind.True)
+        bool HasText(string field, string expected) => root.TryGetProperty(field, out var part) &&
+            part.ValueKind == JsonValueKind.String && part.GetString() == expected;
+        if (root.ValueKind != JsonValueKind.Object || !HasText("source", "tracker") || !HasText("dc", dc) ||
+            !HasText("world", key.World) || !HasText("hunt", hunt) || !root.TryGetProperty("line", out var line) ||
+            line.ValueKind != JsonValueKind.Number || !line.TryGetUInt32(out uint actualLine) || siteLine != actualLine)
+            return (null, TimeSpan.Zero, "排点数据范围不符", 0, false);
+        if (root.TryGetProperty("unreported", out var unreported) && unreported.ValueKind == JsonValueKind.True)
+            return (null, TimeSpan.Zero, "熊站暂无本服本线排点", 0, false);
+        if (root.TryGetProperty("pending", out var pending) && pending.ValueKind == JsonValueKind.True)
         {
-            bool HasText(string key, string expected) => root.TryGetProperty(key, out var part) && part.ValueKind == JsonValueKind.String && part.GetString() == expected;
-            double cutoff = 0;
-            if (HasText("source", "tracker") && HasText("dc", "豆豆柴") && HasText("world", key.World) && HasText("hunt", hunt) &&
-                root.TryGetProperty("line", out var line) && line.ValueKind == JsonValueKind.Number && line.TryGetUInt32(out var number) && number == Math.Max(1u, key.Instance) &&
-                root.TryGetProperty("cutoff", out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var stamp) && double.IsFinite(stamp)) cutoff = stamp;
-            return (null, TimeSpan.Zero, "主站本轮排点尚在同步", cutoff);
+            double cutoff = root.TryGetProperty("cutoff", out var value) && value.ValueKind == JsonValueKind.Number &&
+                value.TryGetDouble(out var stamp) && double.IsFinite(stamp) && stamp > 0 ? stamp : 0;
+            return (null, TimeSpan.Zero, "熊站本轮排点正在同步", cutoff, true);
         }
-        var observation = SpawnMapPoints.ParseObservation(root, key.World, hunt, key.Instance, version, ids);
-        return (observation, TimeSpan.Zero, observation == null ? "主站数据范围、版本或轮次不符" : "主站返回了保存的排点", observation?.Cutoff ?? 0);
+        var observation = SpawnMapPoints.ParseObservation(root, key.World, hunt, key.Instance, version, ids, dc);
+        return (observation, TimeSpan.Zero, observation == null ? "排点版本或轮次不符" : "已读取熊站排点",
+            observation?.Cutoff ?? 0, false);
     }
 
     internal static async Task<(IReadOnlyList<SpawnMapPoint>? Points, TimeSpan RetryAfter)> Fetch(

@@ -1311,6 +1311,7 @@ internal sealed class MainWindow : ResponsiveAddon
 			if (detailLabel != null)
 			{
 				detailLabel.IsVisible = flag7;
+				detailLabel.String = expanded?.PointsHint is { Length: > 0 } hint ? "目的地与操作 · " + hint : "目的地与操作";
 			}
 			if (detailCond != null)
 			{
@@ -1335,7 +1336,7 @@ internal sealed class MainWindow : ResponsiveAddon
 				{
 					if (!point.Aetheryte && !point.Special)
 						SetDetailButton(buttonIndex++, $"({point.X:0.0}, {point.Y:0.0})", CoordIdle, CoordHover,
-							() => actions.Flag(expanded.Map, point.X, point.Y));
+							() => actions.FlagPoint(expanded.En, expanded.World, point.Instance, point.X, point.Y));
 				}
 				HuntConditionHelper.HuntCondition condition = HuntConditionHelper.GetCondition(expanded.En);
 				var definition = ConditionCatalog.Find(expanded.En);
@@ -1536,7 +1537,7 @@ internal sealed class MainWindow : ResponsiveAddon
                 text.TextTooltip=tooltip;
                 text.Position=new Vector2(20,y); y+=text.Height+6;
             }
-            if (detailLabel != null && detailLabel.IsVisible) { detailLabel.String="目的地与操作"; detailLabel.Fit(w-32,12,true); detailLabel.Position=new Vector2(20,y); y+=detailLabel.Height+6; }
+            if (detailLabel != null && detailLabel.IsVisible) { detailLabel.Fit(w-32,12,true); detailLabel.Position=new Vector2(20,y); y+=detailLabel.Height+6; }
             float dx=20, lineH=0;
             foreach(var button in detailBtns)
             {

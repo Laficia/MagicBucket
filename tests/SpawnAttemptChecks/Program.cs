@@ -87,6 +87,35 @@ try
           SpawnMapPoints.ParseObservation(validRow.RootElement, "水晶塔", "Brontes", 1, 2, [21]) == null &&
           SpawnMapPoints.ParseObservation(validRow.RootElement, "水晶塔", "Brontes", 0, 3, [21]) == null &&
           SpawnMapPoints.ParseObservation(validRow.RootElement, "水晶塔", "Brontes", 0, 2, [22]) == null, "wrong world, line, version, or point ID rejects detail");
+    foreach (var (dc, world) in new[] { ("陆行鸟", "晨曦王座"), ("莫古力", "白银乡"), ("猫小胖", "摩杜纳") })
+    {
+        using var row = System.Text.Json.JsonDocument.Parse(capturedFormat.Replace("豆豆柴", dc).Replace("水晶塔", world));
+        Check(SpawnMapPoints.ParseObservation(row.RootElement, world, "Brontes", 0, 2, [21], dc)?.Current(1000, 852) == true &&
+            SpawnMapPoints.ParseObservation(row.RootElement, world, "Brontes", 0, 2, [21], "豆豆柴") == null,
+            $"{dc}: a Bear point observation must match the actual datacenter");
+    }
+    using var verifiedSnapshot = System.Text.Json.JsonDocument.Parse("""
+        {"source":"tracker","updatedAt":1980,"status":{"error":null},"timers":{
+          "陆行鸟":{"dc":"陆行鸟","source":"tracker","generated":1979,
+            "trackerStatus":{"state":"ok","lastSuccessAt":1979},
+            "live":{"晨曦王座":{"Brontes":[[1,852,false],[2,853,false]]}},
+            "trackerMeta":{"晨曦王座":{"Brontes":[{"line":1,"lastMarkTime":858},{"line":2,"lastMarkTime":859}]}}}}}
+        """);
+    using var failedSnapshot = System.Text.Json.JsonDocument.Parse(
+        verifiedSnapshot.RootElement.GetRawText().Replace("\"error\":null", "\"error\":\"HTTP 503\""));
+    using var dormantRow = System.Text.Json.JsonDocument.Parse(capturedFormat.Replace("豆豆柴", "陆行鸟")
+        .Replace("水晶塔", "晨曦王座").Replace("\"cacheStatus\":\"saved\"", "\"cacheStatus\":\"saved\",\"dormant\":true"));
+    var dormant = SpawnMapPoints.ParseObservation(dormantRow.RootElement, "晨曦王座", "Brontes", 0, 2, [21], "陆行鸟")!;
+    double verifiedAt = SpawnMapPoints.VerifiedAt(verifiedSnapshot.RootElement, 2000);
+    var bearTimers = verifiedSnapshot.RootElement.GetProperty("timers");
+    Check(!dormant.Current(2000, 852) && dormant.Current(2000, 852, verifiedAt) &&
+        !dormant.Current(2000, 852, SpawnMapPoints.VerifiedAt(failedSnapshot.RootElement, 2000)) &&
+        !dormant.Current(2000, 852, SpawnMapPoints.VerifiedAt(verifiedSnapshot.RootElement, 4000)),
+        "an older dormant observation requires a recent, healthy revalidation");
+    Check(SpawnMapPoints.MatchesRound(bearTimers, "晨曦王座", "陆行鸟", "Brontes", 1, dormant) &&
+        !SpawnMapPoints.MatchesRound(bearTimers, "晨曦王座", "陆行鸟", "Brontes", 2, dormant) &&
+        !SpawnMapPoints.MatchesRound(bearTimers, "晨曦王座", "陆行鸟", "Brontes", 1, dormant with { Cutoff = 859 }) &&
+        !dormant.Current(2000, 900, verifiedAt), "new round or different line rejects revalidated Bear observations");
     string siteBody = capturedFormat;
     var siteWorld = location with { Instance = 0 };
     using (var site = new HttpClient(new FakeMapServer((request, _) =>
@@ -100,10 +129,38 @@ try
         Check(detail.Row?.Flags.Count == 1 && detail.Cutoff == 858, "valid response retains explicit red");
         siteBody = """{"pending":true,"cutoff":920,"dc":"豆豆柴","world":"水晶塔","source":"tracker","hunt":"Brontes","line":1}""";
         detail = await AssistBearMap.FetchSite(site, siteWorld, "Brontes", 2, [21], default);
-        Check(detail.Row == null && detail.Cutoff == 920 && detail.Notice.Contains("同步"), "200 pending is not all-green and can invalidate preceding round");
+        Check(detail.Row == null && detail.Pending && detail.Cutoff == 920 && detail.Notice.Contains("同步"), "200 pending is not all-green and can invalidate preceding round");
         siteBody = capturedFormat.Replace("\"21\":{\"state\":true,\"verified\":true}", "");
         detail = await AssistBearMap.FetchSite(site, siteWorld, "Brontes", 2, [21], default);
         Check(detail.Row?.Flags.Count == 0 && detail.Row.Current(1000, 852), "explicit empty points in verified current row means zero exclusions");
+    }
+    string outsideDog = """{"source":"tracker","dc":"陆行鸟","world":"晨曦王座","hunt":"Brontes","line":2,"huntName":"Brontes 2","version":2,"observedAt":990,"cacheStatus":"saved","timer":{"line":2,"lastDeathTime":852,"lastMarkTime":858},"cutoff":858,"points":{}}""";
+    var scopedLocation = location with { World = "晨曦王座", Instance = 2 };
+    var scopeStatus = System.Net.HttpStatusCode.OK;
+    using (var site = new HttpClient(new FakeMapServer((request, _) =>
+    {
+        Check(request.RequestUri!.Scheme == "https" &&
+            Uri.UnescapeDataString(request.RequestUri.Query) == "?dc=陆行鸟&world=晨曦王座&hunt=Brontes&line=2",
+            "Bird point request goes to the shared HTTPS service with its exact line");
+        var response = new HttpResponseMessage(scopeStatus) { Content = new StringContent(outsideDog) };
+        if (scopeStatus == System.Net.HttpStatusCode.TooManyRequests) response.Headers.RetryAfter = new(TimeSpan.FromMinutes(2));
+        return Task.FromResult(response);
+    })))
+    {
+        var detail = await AssistBearMap.FetchSite(site, scopedLocation, "Brontes", 2, [21], default, "陆行鸟");
+        Check(detail.Row?.Current(1000, 852) == true, "same-world and same-line Bird response is usable");
+        outsideDog = """{"source":"tracker","dc":"陆行鸟","world":"晨曦王座","hunt":"Brontes","line":2,"unreported":true,"points":{},"cutoff":0}""";
+        detail = await AssistBearMap.FetchSite(site, scopedLocation, "Brontes", 2, [21], default, "陆行鸟");
+        Check(detail.Row == null && !detail.Pending && detail.Cutoff == 0, "unreported line is eligible for same-line fallback and cannot mark all green");
+        outsideDog = """{"source":"tracker","dc":"陆行鸟","world":"晨曦王座","hunt":"Brontes","line":1,"pending":true,"cutoff":999}""";
+        detail = await AssistBearMap.FetchSite(site, scopedLocation, "Brontes", 2, [21], default, "陆行鸟");
+        Check(detail.Row == null && !detail.Pending && detail.Cutoff == 0, "a different line cannot invalidate this round");
+        scopeStatus = System.Net.HttpStatusCode.ServiceUnavailable;
+        detail = await AssistBearMap.FetchSite(site, scopedLocation, "Brontes", 2, [21], default, "陆行鸟");
+        Check(detail.Row == null && !detail.Pending && detail.Retry == TimeSpan.Zero, "an outage yields no Bear points");
+        scopeStatus = System.Net.HttpStatusCode.TooManyRequests;
+        detail = await AssistBearMap.FetchSite(site, scopedLocation, "Brontes", 2, [21], default, "陆行鸟");
+        Check(detail.Row == null && detail.Retry == TimeSpan.FromMinutes(2), "shared point limiter retains its retry deadline");
     }
     string responseBody = """{"spawnPoints":[{"key":"SpawnPoint72","x":10.8,"y":32.5}]}""";
     var status = System.Net.HttpStatusCode.OK;
@@ -177,6 +234,15 @@ try
     Check(!timers.ContainsKey("Nandi|白金幻象"), "an absent window cannot imply open");
     Check(!timers["Nandi|白银乡"].HasNewerRecord(1313) && timers["Nandi|白银乡"].HasNewerRecord(1400), "fresh local kills supersede a previous Nest cycle");
     Check(!timers["Nandi|白银乡"].Current(3201) && NestSource.Timers(feed, "豆豆柴", 2000).Count == 0, "reject expired or wrong-datacenter timers");
+    foreach (var (dc, world) in new[] { ("豆豆柴", "水晶塔"), ("陆行鸟", "晨曦王座"), ("猫小胖", "摩杜纳") })
+    {
+        using var alternate = System.Text.Json.JsonDocument.Parse(feed.GetRawText().Replace("莫古力", dc).Replace("白银乡", world));
+        var scope = nestLocation with { World = world, Instance = 2 };
+        var fallback = NestSource.ParseMap(alternate.RootElement, dc, scope, "Nandi", "拉诺西亚高地", 1310, 2000);
+        Check(fallback?.Points is [{ X: 20, Kind: SpawnPointKind.Remaining }, { X: 22, Kind: SpawnPointKind.Excluded }] &&
+            NestSource.ParseMap(alternate.RootElement, dc, scope with { Instance = 3 }, "Nandi", "拉诺西亚高地", 1310, 2000) == null,
+            $"{dc}: keep the fallback source's coordinates and exact line exclusions");
+    }
     Console.WriteLine($"PASS: {passed} attempt, spawn map and viewport checks.");
 }
 finally { directory.Delete(true); }

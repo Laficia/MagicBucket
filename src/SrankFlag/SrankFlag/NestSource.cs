@@ -50,7 +50,7 @@ internal static class NestSource
         return parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(key, out value) && value.ValueKind == JsonValueKind.Object;
     }
 
-    private static bool Current(JsonElement root, string dc, double now, out double observed)
+    internal static bool Current(JsonElement root, string dc, double now, out double observed)
     {
         observed = Number(root, "observedAt");
         return Text(root, "source") == "nest" && Text(root, "dc") == dc && SpawnMapPoints.Fresh(observed, now, 0, 720);

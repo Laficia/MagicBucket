@@ -13,6 +13,9 @@ public sealed partial class Plugin
     private SpawnAttemptJournal? spawnAttemptJournal;
     private readonly AssistBearMap assistBearMap = new();
     private readonly Dictionary<SpawnLocation, NestSource.Map> nestMaps = new();
+    private readonly Dictionary<string, JsonElement> sharedNestPointDocs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> nestPointFetchAt = new(StringComparer.Ordinal);
+    private readonly Dictionary<SpawnLocation, long> pointScopeFetchAt = new();
     private DateTimeOffset nextNestMapRequest;
     private int nestMapGeneration;
     private static readonly Lazy<HttpClient> AssistMapClient = new(() => new HttpClient(new SocketsHttpHandler
@@ -62,6 +65,7 @@ public sealed partial class Plugin
     private IReadOnlyList<SpawnMapPoint> CurrentSpawnMapPoints()
     {
         if (CurrentSpawnLocation() is not { } location || HuntAtLocation(location) is not { } hunt) return [];
+        RequestPointMapData(location, hunt, false);
         return ResolveHuntMapPoints(location, hunt, DateTimeOffset.UtcNow, out _);
     }
 
@@ -70,18 +74,21 @@ public sealed partial class Plugin
         get
         {
             if (CurrentSpawnLocation() is not { } location) return "等待角色落地。";
-            if (assistBearMap.Pending == location) return "正在获取本服本线熊站排点…";
-            string cache = assistBearMap.Find(location) is { } snapshot
-                ? $"熊站缓存 {snapshot.At.ToLocalTime():HH:mm:ss} · {snapshot.Points.Count} 个候选点"
-                : "尚未手动获取本服本线的熊站排点";
-            return assistMapNotice is { } notice && notice.Key == location ? cache + " · " + notice.Text : cache;
+            string state = "暂无此服线的实时排点";
+            if (HuntAtLocation(location) is { } hunt)
+            {
+                var points = ResolveHuntMapPoints(location, hunt, DateTimeOffset.UtcNow, out string source);
+                if (source != "静态候选点") state = $"{source} · {points.Count(point => point.Kind == SpawnPointKind.Remaining)} 个可踩点";
+            }
+            if (assistBearMap.Pending == location) state += " · 正在同步熊站";
+            return assistMapNotice is { } notice && notice.Key == location ? state + " · " + notice.Text : state;
         }
     }
 
     private void RequestAssistMapPoints()
     {
         if (CurrentSpawnLocation() is not { } location || HuntAtLocation(location) is not { } hunt) return;
-        RequestPointMapData(location, hunt, false);
+        RequestPointMapData(location, hunt, true);
     }
 
     private void RequestShownHuntMapPoints(bool nestOnly = false)
@@ -102,7 +109,6 @@ public sealed partial class Plugin
             return;
         }
         nestMapGeneration++;
-        nestMaps.Remove(location);
         RequestPointMapData(location, hunt, true);
     }
 
@@ -117,20 +123,28 @@ public sealed partial class Plugin
             {
                 if (token.IsCancellationRequested || generation != nestMapGeneration || VisiblePointMapRequestScope() != location) return;
                 long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                if (!NestSource.Current(document.RootElement, dc, now, out _))
+                {
+                    assistMapNotice = (location, "雀巢排点尚未更新");
+                    RefreshHuntPointBoard();
+                    return;
+                }
+                StoreSharedNestPoints(dc, document.RootElement, now);
+                nestPointFetchAt[dc] = now;
+                var newest = sharedNestPointDocs[dc];
                 var available = new List<SpawnLocation>();
-                foreach (uint line in NestSource.Lines(document.RootElement, dc, location, hunt.en, now))
+                foreach (uint line in NestSource.Lines(newest, dc, location, hunt.en, now))
                 {
                     var scope = location with { Instance = line };
-                    var report = NestSource.ParseMap(document.RootElement, dc, scope, hunt.en, hunt.map, NestKnownDeath(scope, hunt), now);
+                    var report = NestSource.ParseMap(newest, dc, scope, hunt.en, hunt.map, NestKnownDeath(scope, hunt), now);
                     if (report == null) continue;
                     nestMaps[scope] = report;
                     available.Add(scope);
                 }
-                if (!followPointMapLocation && !selectedPointLine.HasValue && location.Instance == 0 &&
+                if (!followPointMapLocation && !selectedPointLine.HasValue && location.Instance == 0 && HuntLineOverride(hunt.en, location.World) <= 0 &&
                     available.Count > 0 && !available.Contains(location))
                 {
                     location = available[0];
-                    selectedPointLine = location.Instance;
                 }
                 var row = available.Contains(location) ? nestMaps[location] : null;
                 assistMapNotice = (location, row == null ? "雀巢暂无本服本线的当轮排点" : $"雀巢排点已读取 · {row.Points.Count} 个点位");
@@ -155,73 +169,123 @@ public sealed partial class Plugin
         clientState.IsLoggedIn && !IsZoning() && huntPointMapOpen &&
         (!followPointMapLocation || pointMapOrigin == CurrentSpawnLocation()) ? shownPointLocation : null;
 
-    private void RequestPointMapData(SpawnLocation location, HuntData hunt, bool board)
+    private void RefreshPointViews()
     {
-        if (!assistBearMap.Begin(location, DateTimeOffset.UtcNow, out string reason)) { Print(reason); return; }
-        assistMapNotice = null;
         nextAssistWindow = nextPointMapRefresh = 0;
-        bool mainSite = MainSiteWorld(location.World);
-        liveMaps.TryGetValue(hunt.en, out var geometry);
-        _ = FetchAssistMap(location, hunt.map, hunt.en, board, mainSite, geometry, PointMapLastDeath(location.World, hunt), cts.Token);
+        if (huntPointMapOpen) RefreshHuntPointBoard();
+        InvalidateClassicMain();
     }
 
-    private async Task FetchAssistMap(SpawnLocation location, string map, string hunt, bool board, bool mainSite, LiveMap? geometry, double knownDeath, CancellationToken token)
+    private void RequestPointMapData(SpawnLocation location, HuntData hunt, bool manual)
     {
-        IReadOnlyList<SpawnMapPoint>? points = null;
-        PointMapObservation? observation = null;
-        TimeSpan retry = TimeSpan.Zero;
-        string failure = "", notice = "";
-        double reportedCutoff = 0;
-        bool fresh = false;
+        if (PointDatacenter(location.World) is not { } dc) return;
+        MaybeStartPointsFetch(force: true);
+        var now = DateTimeOffset.UtcNow;
+        long seconds = now.ToUnixTimeSeconds();
+        if (BestPointObservation(location, hunt.en) is { } row && IsCurrentBear(location, hunt, row, seconds))
+        {
+            if (manual) Print($"{location.World} · 当前轮次的熊站排点可用。");
+            return;
+        }
+        if (!liveMaps.TryGetValue(hunt.en, out var geometry))
+        {
+            if (manual) Print("正在同步熊站地图，同时查询雀巢排点。");
+            MaybeStartNestPoints(dc, seconds);
+            return;
+        }
+        if (!manual && seconds - pointScopeFetchAt.GetValueOrDefault(location) < 120)
+        {
+            // A scope refresh can be pending while the shared Nest data is already usable.
+            MaybeStartNestPoints(dc, seconds);
+            return;
+        }
+        if (!assistBearMap.Begin(location, now, out string reason))
+        {
+            if (manual) Print(reason);
+            else MaybeStartNestPoints(dc, seconds);
+            return;
+        }
+        pointScopeFetchAt[location] = seconds;
+        assistMapNotice = null;
+        _ = FetchAssistMap(location, hunt, dc, geometry, cts.Token);
+    }
+
+    private void MaybeStartNestPoints(string dc, long now)
+    {
+        if (now - nestPointFetchAt.GetValueOrDefault(dc) < 120) return;
+        nestPointFetchAt[dc] = now;
+        _ = FetchSharedNestPoints(dc, cts.Token);
+    }
+
+    private async Task FetchSharedNestPoints(string dc, CancellationToken token)
+    {
         try
         {
-            if (mainSite)
-            {
-                try
+            using var document = await NestSource.Fetch(dc, token).ConfigureAwait(false);
+            if (!token.IsCancellationRequested)
+                await framework.RunOnFrameworkThread(() =>
                 {
-                    (observation, retry, notice, reportedCutoff) = await AssistBearMap.FetchSite(AssistMapClient.Value, location, hunt, geometry?.version ?? -1, geometry?.ids ?? [], token).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (!token.IsCancellationRequested)
-                { notice = "主站暂不可用"; log.Debug(ex, "[魔法水桶] 主站单图查询未完成"); }
-                fresh = observation?.Current(DateTimeOffset.UtcNow.ToUnixTimeSeconds(), knownDeath) == true;
-                if (retry > TimeSpan.Zero) failure = notice;
-            }
-            if (!fresh && failure.Length == 0 && !token.IsCancellationRequested)
+                    if (token.IsCancellationRequested) return;
+                    if (StoreSharedNestPoints(dc, document.RootElement, DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+                        RefreshPointViews();
+                });
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { log.Debug(ex, "[魔法水桶] 雀巢排点暂不可用"); }
+    }
+
+    private bool StoreSharedNestPoints(string dc, JsonElement data, long now)
+    {
+        if (!NestSource.Current(data, dc, now, out double observed) ||
+            sharedNestPointDocs.TryGetValue(dc, out var prior) && NestSource.Current(prior, dc, now, out double previous) && previous >= observed)
+            return false;
+        sharedNestPointDocs[dc] = data.Clone();
+        foreach (var scope in nestMaps.Keys.Where(scope => PointDatacenter(scope.World) == dc).ToArray())
+            nestMaps.Remove(scope);
+        return true;
+    }
+
+    private async Task FetchAssistMap(SpawnLocation location, HuntData hunt, string dc, LiveMap geometry, CancellationToken token)
+    {
+        TimeSpan retry = TimeSpan.Zero;
+        string notice = "";
+        PointMapObservation? observation = null;
+        double cutoff = 0;
+        try
+        {
+            for (int attempt = 0; attempt < 3; attempt++)
             {
-                bool stillWanted = !mainSite || await framework.RunOnFrameworkThread(() =>
-                    (board ? VisiblePointMapRequestScope() : CurrentSpawnLocation()) == location);
-                if (stillWanted)
+                var response = await AssistBearMap.FetchSite(AssistMapClient.Value, location, hunt.en,
+                    geometry.version, geometry.ids, token, dc).ConfigureAwait(false);
+                (observation, retry, notice, cutoff, bool pending) = response;
+                if (cutoff > 0)
                 {
-                    (points, retry) = await AssistBearMap.Fetch(AssistMapClient.Value, location, map, hunt, token).ConfigureAwait(false);
-                    if (points == null) failure = "熊站暂时限流或不可用";
+                    double currentCutoff = cutoff;
+                    await framework.RunOnFrameworkThread(() =>
+                    {
+                        manualPointRounds[(location.World, hunt.en, location.Instance)] = (currentCutoff, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                    });
                 }
+                if (observation != null || !pending || retry > TimeSpan.Zero || attempt == 2) break;
+                await framework.RunOnFrameworkThread(() => MaybeStartNestPoints(dc, DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+                await Task.Delay(TimeSpan.FromSeconds(attempt == 0 ? 5 : 10), token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
-        catch (Exception ex) { failure = "获取失败，请稍后手动重试"; log.Warning(ex, "[魔法水桶] 手动排点失败"); }
+        catch (Exception ex) { notice = "熊站排点暂不可用"; log.Debug(ex, "[魔法水桶] 熊站排点查询失败"); }
         if (token.IsCancellationRequested) return;
         await framework.RunOnFrameworkThread(() =>
         {
             if (token.IsCancellationRequested) return;
-            var current = board ? VisiblePointMapRequestScope() : CurrentSpawnLocation();
             var now = DateTimeOffset.UtcNow;
-            assistBearMap.End(location, current, now, points, retry);
-            if (current != location) return;
-            if (reportedCutoff > 0) manualPointRounds[(location.World, hunt, location.Instance)] = (reportedCutoff, now.ToUnixTimeSeconds());
-            if (observation != null && liveMaps.TryGetValue(hunt, out var currentMap) && currentMap.version == observation.Version)
-                manualPointRows[(location.World, hunt, location.Instance)] = observation;
-            if (fresh && (HuntAtLocation(location) is not { } currentHunt || currentHunt.en != hunt ||
-                BestPointObservation(location, hunt)?.Current(now.ToUnixTimeSeconds(), PointMapLastDeath(location.World, currentHunt)) != true))
-            { fresh = false; failure = "查询期间地图版本或轮次已变，未采用旧排点"; }
-            if (fresh) assistBearMap.MarkSiteQuery(location, now);
-            string target = $"{location.World} · {map}" + (location.Instance > 0 ? $" · {location.Instance}线" : "");
-            string result = failure.Length > 0 ? failure + (retry > TimeSpan.Zero ? $"，请在 {Math.Ceiling(retry.TotalSeconds)} 秒后再试" : "") :
-                fresh ? $"主站逐点排除数据刷新完毕（{observation!.Flags.Count} 个排除）" :
-                $"{(notice.Length > 0 ? notice + "；" : "")}熊站刷新完毕 · {points?.Count ?? 0} 个候选，未提供逐点排除认证";
-            assistMapNotice = (location, $"{now.ToLocalTime():HH:mm:ss} · {result}");
-            Print($"{target}：{result}");
-            if (huntPointMapOpen) RefreshHuntPointBoard();
-            nextAssistWindow = 0;
+            assistBearMap.End(location, location, now, null, retry);
+            if (observation != null && liveMaps.TryGetValue(hunt.en, out var currentMap) && currentMap.version == observation.Version)
+                manualPointRows[(location.World, hunt.en, location.Instance)] = observation;
+            if (BestPointObservation(location, hunt.en) is { } current && IsCurrentBear(location, hunt, current, now.ToUnixTimeSeconds()))
+                assistBearMap.MarkSiteQuery(location, now);
+            else MaybeStartNestPoints(dc, now.ToUnixTimeSeconds());
+            assistMapNotice = (location, notice);
+            RefreshPointViews();
         });
     }
 

@@ -314,7 +314,8 @@ public sealed partial class Plugin
             foreach (var point in row.Points)
             {
                 if (!point.Special && !point.Aetheryte)
-                    ClassicToolbarButton($"({point.X:F1}, {point.Y:F1})", () => actions.Flag(row.Map, point.X, point.Y));
+                    ClassicToolbarButton($"({point.X:F1}, {point.Y:F1})",
+                        () => actions.FlagPoint(row.En, row.World, point.Instance, point.X, point.Y));
             }
         }
         finally { ImGui.Unindent(10); }

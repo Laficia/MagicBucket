@@ -85,15 +85,11 @@ internal sealed class MainActions
 	{
 	};
 
-	internal Action<string, string, float, float> GotoPoint = (string _, string _, float _, float _) =>
+	internal Action<string, string, uint, float, float> FlagPoint = (string _, string _, uint _, float _, float _) =>
 	{
 	};
 
 	internal Action<string, string> GotoAetheryte = (string _, string _) =>
-	{
-	};
-
-	internal Action<string, float, float> Flag = (string _, float _, float _) =>
 	{
 	};
 

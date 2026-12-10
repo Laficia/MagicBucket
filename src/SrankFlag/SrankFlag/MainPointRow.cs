@@ -8,6 +8,8 @@ internal sealed class MainPointRow
 
 	internal float Y;
 
+	internal uint Instance;
+
 	internal bool Aetheryte;
 
 	internal bool Special;
