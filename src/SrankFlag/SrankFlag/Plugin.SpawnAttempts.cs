@@ -174,6 +174,7 @@ public sealed partial class Plugin
         nextAssistWindow = nextPointMapRefresh = 0;
         if (huntPointMapOpen) RefreshHuntPointBoard();
         InvalidateClassicMain();
+        nativeHud?.ForceMainRefresh();
     }
 
     private void RequestPointMapData(SpawnLocation location, HuntData hunt, bool manual)

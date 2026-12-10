@@ -911,13 +911,17 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 
 	private static readonly TimeSpan PointsInterval = TimeSpan.FromSeconds(60L);
 
+	private static readonly TimeSpan PointsVerificationRetry = TimeSpan.FromSeconds(5);
+
 	private readonly Dictionary<string, LiveMap> liveMaps = new Dictionary<string, LiveMap>(StringComparer.Ordinal);
 
 	private JsonElement pointRoundTimers;
 
-	private DateTime lastPointsFetch = DateTime.MinValue;
+	private DateTime nextPointsFetch = DateTime.MinValue;
 
 	private bool pointsFetching;
+
+	private bool pointsVerificationRetried;
 
 	private double pointsUpdatedAt;
 
@@ -8623,18 +8627,20 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 	private void MaybeStartPointsFetch(bool force)
 	{
 		if (!force && !huntPointMapOpen && mainExpandedKey.Length == 0) return;
-		if (pointsFetching || DateTime.UtcNow - lastPointsFetch < PointsInterval) return;
+		var now = DateTime.UtcNow;
+		if (pointsFetching || now < nextPointsFetch) return;
 		var datacenters = srankData?.dcs.SelectMany(dc => dc.worlds.Select(world => (world, dc.dc)))
 			.ToDictionary(row => row.world, row => row.dc, StringComparer.Ordinal);
 		if (datacenters == null || datacenters.Count == 0) return;
 		pointsFetching = true;
-		lastPointsFetch = DateTime.UtcNow;
+		nextPointsFetch = now + PointsInterval;
 		Task.Run(async () =>
 		{
 			var maps = new Dictionary<string, LiveMap>(StringComparer.Ordinal);
 			var observations = new Dictionary<(string World, string Hunt, uint Line), PointMapObservation>();
 			JsonElement roundTimers = default;
 			double verifiedAt = 0;
+			bool waitingForVerification = false;
 			try
 			{
 				using var response = await BearHttp.Value.GetAsync(PointsSnapshotApi, cts.Token).ConfigureAwait(false);
@@ -8665,6 +8671,9 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 							SpawnMapPoints.ParseObservation(row, world.GetString()!, en, line, geometry.version, geometry.ids, dc) is { } observation)
 							observations[(world.GetString()!, en, line)] = observation;
 					}
+				waitingForVerification = verifiedAt == 0 && maps.Count > 0 &&
+					root.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.String &&
+					source.GetString() == "tracker";
 			}
 			catch (Exception ex) when (!cts.IsCancellationRequested) { verifiedAt = 0; log.Debug(ex, "[魔法水桶] 熊站排点快照暂不可用"); }
 			catch (OperationCanceledException) { return; }
@@ -8681,6 +8690,12 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 				}
 				pointRoundTimers = roundTimers;
 				pointsUpdatedAt = verifiedAt;
+				if (verifiedAt > 0) pointsVerificationRetried = false;
+				else if (waitingForVerification && !pointsVerificationRetried)
+				{
+					pointsVerificationRetried = true;
+					nextPointsFetch = DateTime.UtcNow + PointsVerificationRetry;
+				}
 				if (!pointsProbeLogged && verifiedAt > 0)
 				{
 					pointsProbeLogged = true;
