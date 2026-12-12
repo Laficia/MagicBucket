@@ -136,7 +136,7 @@ public sealed partial class Plugin
                         En = row.En, Name = row.Name, Method = row.Method, Timer = row.Timer, Rule = row.Rule,
                         Phase = row.Phase, Seconds = row.Seconds, Subscribed = true, PinnedWorld = world
                     };
-                    var worldHunt = srankData?.dcs.FirstOrDefault(dc => dc.worlds.Contains(world))?.hunts.FirstOrDefault(h => h.en == definition.En);
+                    var worldHunt = worldCenters.GetValueOrDefault(world)?.hunts.FirstOrDefault(h => h.en == definition.En);
                     pinned.Worlds.Add(BuildConditionWorld(worldHunt, world, now));
                     snapshot.Rows.Add(pinned);
                 }
@@ -145,7 +145,7 @@ public sealed partial class Plugin
             var hunt=data?.hunts.FirstOrDefault(h=>h.en==definition.En);
             if(data!=null)
             {
-                foreach(string world in data.worlds.Where(worldFilter.Contains))
+                foreach(string world in data.worlds.Where(mainFilters.IncludesWorld))
                 {
                     row.Worlds.Add(BuildConditionWorld(hunt, world, now));
                 }

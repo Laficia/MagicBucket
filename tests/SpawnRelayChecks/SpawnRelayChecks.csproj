@@ -5,6 +5,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/SrankFlag/SrankFlag/SpawnRelayProtocol.cs" Link="SpawnRelayProtocol.cs" />
+    <Compile Include="../../src/SrankFlag/SrankFlag/SpawnRelayRound.cs" Link="SpawnRelayRound.cs" />
+    <Compile Include="../../src/SrankFlag/SrankFlag/TriggerCounterRules.cs" Link="TriggerCounterRules.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/AssistPreferences.cs" Link="AssistPreferences.cs" />
   </ItemGroup>
 </Project>

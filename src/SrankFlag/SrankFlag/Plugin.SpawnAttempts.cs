@@ -98,7 +98,7 @@ public sealed partial class Plugin
         historicalPointScope = null;
         if (nestOnly)
         {
-            var dc = srankData?.dcs.FirstOrDefault(item => item.worlds.Contains(location.World, StringComparer.Ordinal))?.dc;
+            var dc = PointDatacenter(location.World);
             if (dc == null) return;
             var now = DateTimeOffset.UtcNow;
             if (now < nextNestMapRequest) { Print("雀巢排点刚查询过，请稍后再试。"); return; }

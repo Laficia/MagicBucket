@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/SrankFlag/SrankFlag/HuntBoard.cs" Link="HuntBoard.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/BearBulkClient.cs" Link="BearBulkClient.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/BearRefreshPolicy.cs" Link="BearRefreshPolicy.cs" />
     <None Include="../../assets/srank_data.json" Link="srank_data.json" CopyToOutputDirectory="PreserveNewest" />

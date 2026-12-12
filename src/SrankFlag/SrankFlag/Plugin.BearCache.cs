@@ -8,7 +8,11 @@ namespace SrankFlag;
 
 public sealed partial class Plugin
 {
-    private bool MainSiteWorld(string world)=>srankData?.dcs.Any(dc=>BearRefreshPolicy.UsesMainSite(dc.dc)&&dc.worlds.Contains(world,StringComparer.Ordinal))==true;
+    // Rebuild once on data load. Published dictionaries are never mutated.
+    private Dictionary<string, SnapshotData> worldCenters = new(StringComparer.Ordinal);
+    private bool MainSiteWorld(string world) =>
+        worldCenters.TryGetValue(world, out var center) && BearRefreshPolicy.UsesMainSite(center.dc);
+
     private IEnumerable<SnapshotData> AllSnapshots()=>srankData?.dcs is {Count:>0} all?all:srankData?.data is {} selected?[selected]:[];
 
     private void SaveBearCache()

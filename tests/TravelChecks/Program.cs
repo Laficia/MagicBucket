@@ -77,3 +77,43 @@ foreach (var invalidDistance in new[] { float.NaN, float.NegativeInfinity, float
     Check(!ForecasterArrival.CanDismount(0f, true, invalidDistance), "Non-finite ground height passed in flight");
 }
 Console.WriteLine($"PASS: {checks - beforeForecaster} Forecaster dismount checks.");
+
+int beforeSchedule = checks;
+var ticks = new Queue<Action>();
+bool atDestination = true;
+int calls = 0, errors = 0, timeouts = 0;
+var schedule = new TravelSchedule((action, _) => ticks.Enqueue(action), () => atDestination, _ => errors++);
+schedule.Schedule(() => calls++, TimeSpan.Zero);
+schedule.Stop();
+schedule.Schedule(() => calls++, TimeSpan.Zero);
+schedule.Resume();
+ticks.Dequeue()();
+Check(calls == 0 && ticks.Count == 0, "Stopped trip resumed old callbacks");
+schedule.Schedule(() => calls++, TimeSpan.Zero);
+atDestination = false;
+ticks.Dequeue()();
+Check(calls == 0, "Location guard checked too early");
+atDestination = true;
+
+int attempts = 0;
+schedule.WaitUntil(() => ++attempts == 1 ? throw new Exception("loading") : true,
+    () => calls++, () => timeouts++, 2, 250);
+ticks.Dequeue()();
+ticks.Dequeue()();
+Check(attempts == 2 && calls == 1 && errors == 0 && timeouts == 0, "Transient state read prevented recovery");
+schedule.WaitUntil(() => true, () => { calls++; throw new Exception("after command"); },
+    () => timeouts++, 2, 250);
+ticks.Dequeue()();
+Check(calls == 2 && errors == 1 && timeouts == 0 && ticks.Count == 0, "Exception after action caused duplicate dispatch");
+schedule.WaitUntil(() => false, () => calls++, () => timeouts++, 1, 250);
+ticks.Dequeue()();
+ticks.Dequeue()();
+Check(calls == 2 && timeouts == 1 && ticks.Count == 0, "Exhausted wait did not time out exactly once");
+schedule.WaitUntil(() => { schedule.Stop(); schedule.Resume(); return false; }, () => calls++, () => timeouts++, 2, 250);
+ticks.Dequeue()();
+Check(calls == 2 && timeouts == 1 && ticks.Count == 0, "A stale retry leaked into a new trip");
+Check(TravelSchedule.AdvanceWait(100, 62, TimeSpan.FromSeconds(39.9)) == (61, false), "Minute retry fired early");
+Check(TravelSchedule.AdvanceWait(100, 61, TimeSpan.FromSeconds(43)) == (57, true), "Delayed frames skipped the minute retry");
+Check(TravelSchedule.AdvanceWait(100, 57, TimeSpan.FromSeconds(44)) == (56, false), "Minute retry repeated");
+Check(TravelSchedule.AdvanceWait(100, 61, TimeSpan.FromSeconds(120)) == (0, false), "Expired wait scheduled a late retry");
+Console.WriteLine($"PASS: {checks - beforeSchedule} travel scheduling checks.");

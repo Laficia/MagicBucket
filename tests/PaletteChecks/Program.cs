@@ -86,6 +86,40 @@ foreach (float width in new[] { 384f, 564f, 764f, 1164f, 1964f })
     Check(Math.Abs(NativeWindowLayout.HistoryColumns(width).Sum()-width)<.01f, "History columns exceed resized window");
 }
 Console.WriteLine("PASS: strict open/closed filters, countdown boundaries and resized column bounds.");
+
+// Compare the virtualized range with a full scan while scrolling through a
+// mixed-height list. The header and a tall detail block can fill the viewport.
+Check(NativeWindowLayout.VisibleRows([], 0, 300) == (0, 0), "An empty list bound a row");
+foreach (float width in new[] { 384f, 564f, 1964f })
+{
+    var columns = NativeWindowLayout.MainColumns(width, true);
+    var rows = new List<NativeWindowLayout.MainRow>();
+    float y = 342;
+    for (int index = 0; index < 376; index++)
+    {
+        bool triggered = index % 2 == 0;
+        float timeWidth = index % 3 == 0 ? 0 : 72;
+        var row = columns.PlaceRow(y, index % 5 == 0 ? 174 : 60, timeWidth, triggered);
+        float edge = columns.ProgressX - (triggered ? NativeWindowLayout.BadgeSpace : 0);
+        Check(row.Top == y && row.NameWidth > 0 && columns.NameX + row.NameWidth < edge, "Name overlaps badge or bar");
+        if (timeWidth > 0 && !row.ClockBelow)
+            Check(row.TimeX > columns.NameX + row.NameWidth && row.TimeX + row.TimeWidth < edge, "Clock overlaps name, badge or bar");
+        else if (row.ClockBelow)
+            Check(row.TimeX == columns.NameX && row.Height >= 45, "Wrapped clock exceeds row hit area");
+        rows.Add(row);
+        y = row.Bottom + (index == 102 ? 510 : 0);
+    }
+    Check(rows[10].ClockBelow == (width < 1000), "Long names must wrap the countdown only if needed");
+    foreach (int height in new[] { 200, 720, 1530 })
+    for (int position = 0; position <= y + 300; position += 37)
+    {
+        var (first, end) = NativeWindowLayout.VisibleRows(rows, position, height);
+        int startIndex = rows.FindIndex(row => row.Bottom >= position - 56);
+        int endIndex = rows.FindLastIndex(row => row.Top <= position + height + 56) + 1;
+        Check(first == (startIndex < 0 ? rows.Count : startIndex) && end == endIndex, "Scrolling skipped or overlapped a row");
+    }
+}
+Console.WriteLine("PASS: virtual row bounds for 376 hunts, trigger badges, wrapped clocks and expanded detail gaps.");
 using(var referenceTimers=JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"ddb-timer-reference.json"))))
 {
     var cases=referenceTimers.RootElement.GetProperty("Cases");

@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/SrankFlag/SrankFlag/MainFilters.cs" Link="MainFilters.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/HuntVisibility.cs" Link="HuntVisibility.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/Plugin.WindowLifecycle.cs" Link="Plugin.WindowLifecycle.cs" />
   </ItemGroup>

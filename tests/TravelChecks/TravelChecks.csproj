@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/SrankFlag/SrankFlag/TeleportArrivalGate.cs" Link="TeleportArrivalGate.cs" />
+    <Compile Include="../../src/SrankFlag/SrankFlag/TravelSchedule.cs" Link="TravelSchedule.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/ForecasterArrival.cs" Link="ForecasterArrival.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/AutoLeaveRule.cs" Link="AutoLeaveRule.cs" />
   </ItemGroup>

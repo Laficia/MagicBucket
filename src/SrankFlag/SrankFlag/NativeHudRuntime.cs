@@ -163,16 +163,21 @@ internal sealed class NativeHudRuntime
 		this.hiddenHuntActions = hiddenHuntActions;
 		this.log = log;
 		MainWindow.Logger = log;
-		SettingsWindow.Logger = log;
 		HudWindow.Logger = log;
 		NativeHistoryWindow.Logger = log;
 	}
 
 	private bool InitReady()
 	{
-		Task task = initTask;
+		var task = initTask;
 		if (task == null || !task.IsCompleted)
 		{
+			return false;
+		}
+		if (task.IsCanceled)
+		{
+			failed = true;
+			log("[原生UI] 初始化已取消，改用原版窗口");
 			return false;
 		}
 		if (task.IsFaulted)
@@ -312,10 +317,6 @@ internal sealed class NativeHudRuntime
 			NativeTheme.RefreshIfChanged(log);
 			if (mainWindow == null)
 			{
-				if (!InitReady())
-				{
-					return;
-				}
 				mainWindow = new MainWindow(mainActions)
 				{
 					InternalName = "MagicBucketNativeMain",
@@ -859,8 +860,7 @@ internal sealed class NativeHudRuntime
 		}
 		try
 		{
-			SettingsWindow settingsWindow = this.settingsWindow;
-			if (settingsWindow != null)
+			if (this.settingsWindow is { } settingsWindow)
 			{
 				settingsWindow.SuppressClosed = true;
 				settingsWindow.Close();
@@ -871,8 +871,7 @@ internal sealed class NativeHudRuntime
 		}
 		try
 		{
-			MainWindow mainWindow = this.mainWindow;
-			if (mainWindow != null)
+			if (this.mainWindow is { } mainWindow)
 			{
 				mainWindow.SuppressClosed = true;
 				mainWindow.Close();
@@ -883,8 +882,7 @@ internal sealed class NativeHudRuntime
 		}
 		try
 		{
-			NativeHistoryWindow nativeHistoryWindow = historyWindow;
-			if (nativeHistoryWindow != null)
+			if (historyWindow is { } nativeHistoryWindow)
 			{
 				nativeHistoryWindow.SuppressClosed = true;
 				nativeHistoryWindow.Close();
@@ -898,7 +896,10 @@ internal sealed class NativeHudRuntime
 		this.mainWindow = null;
 		this.settingsWindow = null;
 		historyWindow = null;
-		Task task = initTask;
+		if (MainWindow.Logger == log) MainWindow.Logger = null;
+		if (HudWindow.Logger == log) HudWindow.Logger = null;
+		if (NativeHistoryWindow.Logger == log) NativeHistoryWindow.Logger = null;
+		var task = initTask;
 		if (task == null || !task.IsCompletedSuccessfully)
 		{
 			return;

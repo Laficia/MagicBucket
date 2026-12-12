@@ -11,13 +11,12 @@ namespace SrankFlag;
 public sealed partial class Plugin
 {
     private readonly SpawnRelayClient assistRelay = new();
-    private readonly Dictionary<RelayScope, (Dictionary<uint, int> Counts, long Start, long Seen)> sharedCounts = [];
-    private readonly Dictionary<RelayScope, (long Start, long Last)> ownRelayStarts = [];
+    private readonly Dictionary<RelayScope, SpawnRelayRound> sharedCounts = [];
     private readonly Queue<string> assistBroadcasts = new();
-    private bool relayWasConnected;
+    private long relayConnection;
     private int relayResetPending;
     private string relayIdentity = "";
-    private RelayScope? confirmAttempt;
+    private SpawnRelayRound? confirmAttempt;
     private bool confirmFailed;
     private long confirmUntil, lastSentAttempt;
 
@@ -29,24 +28,32 @@ public sealed partial class Plugin
     {
         bool loaded = pi.InstalledPlugins.Any(plugin =>
             plugin.IsLoaded && string.Equals(plugin.InternalName, "RankSSpawnHelper", StringComparison.OrdinalIgnoreCase));
-        if (loaded && !HasOriginalHelper()) Interlocked.Exchange(ref relayResetPending, 1);
         // The plugin event can run off the framework thread. Cancel the socket and
         // outgoing queue now; clear framework-owned row data on its next tick.
-        assistRelay.SetOriginalHelperLoaded(loaded);
+        if (assistRelay.SetOriginalHelperLoaded(loaded) && loaded) Interlocked.Exchange(ref relayResetPending, 1);
     }
 
     private bool CanSendAssistRelay() => assistPreferences.Share && !HasOriginalHelper()
-        && clientState.IsLoggedIn && assistRelay.IsConnected;
+        && clientState.IsLoggedIn && SyncRelayConnection();
+
+    private bool SyncRelayConnection()
+    {
+        long current = assistRelay.ConnectionId;
+        if (current != relayConnection)
+        {
+            relayConnection = current;
+            sharedCounts.Clear();
+            confirmAttempt = null;
+        }
+        return current != 0;
+    }
 
     private void StopAssistRelay()
     {
         assistRelay.Stop();
-        sharedCounts.Clear();
-        ownRelayStarts.Clear();
+        SyncRelayConnection();
         assistBroadcasts.Clear();
         relayIdentity = "";
-        relayWasConnected = false;
-        confirmAttempt = null;
     }
 
     private void TickAssistRelay()
@@ -66,52 +73,35 @@ public sealed partial class Plugin
             relayIdentity = identity;
             assistRelay.Start(identity);
         }
-        if (!assistRelay.IsConnected && relayWasConnected)
-        {
-            sharedCounts.Clear(); ownRelayStarts.Clear(); confirmAttempt = null;
-        }
-        relayWasConnected = assistRelay.IsConnected;
+        if (!SyncRelayConnection()) return;
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        foreach (var key in sharedCounts.Where(pair => now - pair.Value.Seen > 2700).Select(pair => pair.Key).ToArray()) sharedCounts.Remove(key);
-        foreach (var key in ownRelayStarts.Where(pair => now - pair.Value.Last > 2700).Select(pair => pair.Key).ToArray()) ownRelayStarts.Remove(key);
+        foreach (var (key, round) in sharedCounts)
+            if (now - round.Seen >= SpawnRelayProtocol.IdleSeconds) sharedCounts.Remove(key);
         for (int index = 0; index < 32 && assistRelay.TryRead(out var update); index++)
         {
             if (update.Type == "Counter") SaveSharedCounts(update.Scope, update.Counter, update.Time, now);
             else if (update.Type == "TrackerList")
             {
                 foreach (var row in update.TrackerData)
-                    if (row.LastUpdateTime > now - 2700) SaveSharedCounts(row.Scope, row.CounterData, 0, Math.Min(now, row.LastUpdateTime));
+                    if (row.LastUpdateTime > now - SpawnRelayProtocol.IdleSeconds) SaveSharedCounts(row.Scope, row.CounterData, 0, Math.Min(now, row.LastUpdateTime));
             }
             else if (update.Type is "ggnore" or "Attempt")
             {
                 sharedCounts.Remove(update.Scope);
-                ownRelayStarts.Remove(update.Scope);
                 string world = dataManager.GetExcelSheet<World>().GetRowOrDefault(update.WorldId)?.Name.ExtractText() ?? update.WorldId.ToString();
                 string line = $"{world} · {TerritoryName(update.TerritoryId)}{(update.InstanceId > 0 ? $" {update.InstanceId}线" : "")}：{(update.Failed ? "尝试失败" : "触发成功")}";
-                if (!assistBroadcasts.TryPeek(out _) || assistBroadcasts.Last() != line)
-                {
-                    if (assistBroadcasts.Count >= 10) assistBroadcasts.Dequeue();
-                    assistBroadcasts.Enqueue(line);
-                    if (CurrentAssistScope()?.World == world) Print("[水桶联机] " + line);
-                }
+                if (assistBroadcasts.Count >= 10) assistBroadcasts.Dequeue();
+                assistBroadcasts.Enqueue(line);
+                if (CurrentAssistScope()?.World == world) Print("[水桶联机] " + line);
             }
         }
     }
 
     private void SaveSharedCounts(RelayScope key, IReadOnlyDictionary<uint, int> data, long start, long seen)
     {
-        if (!SpawnRelayProtocol.SupportsAttempt(key.TerritoryId)) return;
-        bool existing = sharedCounts.TryGetValue(key, out var value);
-        if (existing && start > 0 && value.Start > start) return;
-        if (!existing || (start > 0 && value.Start > 0 && start != value.Start))
-        {
-            if (sharedCounts.Count >= 256 && !sharedCounts.ContainsKey(key)) return;
-            value = (new(), start, seen);
-        }
-        foreach (var pair in data)
-            if (pair.Value >= 0 && CounterRules.All.Any(rule => rule.Territory == key.TerritoryId && rule.Subject == pair.Key))
-                value.Counts[pair.Key] = Math.Max(value.Counts.GetValueOrDefault(pair.Key), pair.Value);
-        if (value.Counts.Count > 0) sharedCounts[key] = (value.Counts, start > 0 ? start : value.Start, Math.Max(seen, value.Seen));
+        if (!sharedCounts.TryGetValue(key, out var previous) && sharedCounts.Count >= 256) return;
+        var round = SpawnRelayRound.Merge(previous, key.TerritoryId, data, start, seen);
+        if (round != null && round != previous) sharedCounts[key] = round;
     }
 
     private RelayScope? CurrentRelayScope()
@@ -123,26 +113,22 @@ public sealed partial class Plugin
     private void OnAssistObserved(CounterScope local, TriggerCounterRule rule, ILogMessageEntity? actor, bool personalDiscard)
     {
         if (!CanSendAssistRelay() || local != CurrentAssistScope()
-            || CurrentRelayScope() is not { } place || objectTable.LocalPlayer is not { } player) return;
+            || objectTable.LocalPlayer is not { } player || player.CurrentWorld.RowId == 0) return;
         if (!personalDiscard && (actor is not { IsPlayer: true } || actor.HomeWorldId != player.HomeWorld.RowId ||
                                  actor.Name.ExtractText() != player.Name.TextValue)) return;
-        bool item = rule.Kind != CounterEventKind.Kill;
-        if (!SpawnRelayProtocol.SupportsCounter(place.TerritoryId, rule.Subject, item)) return;
-        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        long start = ownRelayStarts.TryGetValue(place, out var previous) && now - previous.Last < 2700 ? previous.Start : now;
-        if (assistRelay.TryCount(place.WorldId, place.TerritoryId, place.InstanceId, rule.Subject, item, start))
-            ownRelayStarts[place] = (start, now);
+        assistRelay.TryCount(player.CurrentWorld.RowId, local.Territory, (uint)local.Instance, rule.Subject,
+            rule.Kind != CounterEventKind.Kill, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
     }
 
-    private void SubmitSharedAttempt(RelayScope scope, bool failed)
+    private void SubmitSharedAttempt(RelayScope scope, SpawnRelayRound round, bool failed)
     {
         long now = Environment.TickCount64;
-        if (!CanSendAssistRelay() || CurrentRelayScope() != scope || !sharedCounts.ContainsKey(scope)) return;
+        if (!CanSendAssistRelay() || CurrentRelayScope() != scope || sharedCounts.GetValueOrDefault(scope) != round) return;
         if (lastSentAttempt != 0 && now - lastSentAttempt < 30000) { Print("刚刚已提交，请等待服务端更新。"); return; }
         nextAssistWindow = 0;
-        if (confirmAttempt != scope || confirmFailed != failed || now >= confirmUntil)
+        if (confirmAttempt != round || confirmFailed != failed || now >= confirmUntil)
         {
-            confirmAttempt = scope; confirmFailed = failed; confirmUntil = now + 5000;
+            confirmAttempt = round; confirmFailed = failed; confirmUntil = now + 5000;
             return;
         }
         confirmAttempt = null;
@@ -173,17 +159,18 @@ public sealed partial class Plugin
             if (CanSendAssistRelay() && CurrentRelayScope() == scope)
                 Print(assistRelay.TryQuery([CurrentWorldName()]) ? "已请求本服共享计数。" : "查询未发送，请稍后重试（间隔 30 秒）。");
         })));
-        foreach (var entry in sharedCounts.Where(pair => pair.Key.WorldId == scope.WorldId))
+        foreach (var (key, value) in sharedCounts)
         {
-            string parts = string.Join("、", entry.Value.Counts.Select(pair =>
-                $"{CounterRules.All.FirstOrDefault(rule => rule.Territory == entry.Key.TerritoryId && rule.Subject == pair.Key)?.Label ?? pair.Key.ToString()} {pair.Value}"));
-            lines.Add(new($"{TerritoryName(entry.Key.TerritoryId)}{(entry.Key.InstanceId > 0 ? $" {entry.Key.InstanceId}线" : "")} · {parts}"));
+            if (key.WorldId != scope.WorldId) continue;
+            string parts = string.Join("、", value.Counts.Select(pair =>
+                $"{SpawnRelayRound.Labels[(key.TerritoryId, pair.Key)]} {pair.Value}"));
+            lines.Add(new($"{TerritoryName(key.TerritoryId)}{(key.InstanceId > 0 ? $" {key.InstanceId}线" : "")} · {parts}"));
         }
-        if (sharedCounts.ContainsKey(scope))
+        if (sharedCounts.TryGetValue(scope, out var round))
         {
-            bool pending = confirmAttempt == scope && Environment.TickCount64 < confirmUntil;
-            lines.Add(new("上报当前服务器、地图和分线的尝试结果。", new AssistChoice(pending && !confirmFailed ? "确认上报成功" : "上报成功", () => SubmitSharedAttempt(scope, false)),
-                new AssistChoice(pending && confirmFailed ? "确认上报失败" : "上报失败", () => SubmitSharedAttempt(scope, true))));
+            bool pending = confirmAttempt == round && Environment.TickCount64 < confirmUntil;
+            lines.Add(new("上报当前服务器、地图和分线的尝试结果。", new AssistChoice(pending && !confirmFailed ? "确认上报成功" : "上报成功", () => SubmitSharedAttempt(scope, round, false)),
+                new AssistChoice(pending && confirmFailed ? "确认上报失败" : "上报失败", () => SubmitSharedAttempt(scope, round, true))));
         }
         else lines.Add(new("当前地点尚无共享计数，有计数后可上报尝试结果。"));
         foreach (var message in assistBroadcasts.Reverse()) lines.Add(new(message));

@@ -67,9 +67,9 @@ internal static class HuntConditionHelper
 		}
 		else
 		{
-			text = (Aliases.TryGetValue(id, out string value) ? value : "");
+			text = (Aliases.TryGetValue(id, out var value) ? value : "");
 		}
-		if (text.Length == 0 || !Conditions.TryGetValue(text, out Entry value2))
+		if (text.Length == 0 || !Conditions.TryGetValue(text, out var value2))
 		{
 			var definition = ConditionCatalog.Find(id);
 			if (definition == null) return null;

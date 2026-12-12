@@ -1,395 +1,256 @@
 using System;
-using System.Collections.Generic;
 using System.Numerics;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using KamiToolKit.BaseTypes;
 using KamiToolKit.Nodes;
 using TextNode = SrankFlag.ThemedTextNode;
-using ColorImageNode = SrankFlag.ThemedColorImageNode;
 
 namespace SrankFlag;
 
-internal sealed class AutoWindow : ResponsiveAddon
+// Each queue window owns one set of controls for the lifetime of its native addon.
+internal abstract class QueueWindowBody
 {
-	internal const float W = 660f;
-
-	internal const float DefaultH = 430f;
-
-	private const float CW = 636f;
-
-	private const float MinH = 300f;
-
-	private const float MaxH = 820f;
-
-	private const float BottomPad = 8f;
-
-	private const float ViewportMaxH = 560f;
-
-	private const float ScrollBarW = 12f;
-
-	private const float MinWindowW = 380f;
-
-	private static readonly Vector4 MutedText = new Vector4(0.52f, 0.56f, 0.62f, 1f);
-
-	private static readonly Vector4 DividerColor = new Vector4(0.24f, 0.26f, 0.3f, 1f);
-
-	private const int ChipCount = 16;
-
-	private const int ChipPerRow = 8;
-
-	private const float ChipW = 76f;
-
-	private const float ChipPitch = 80f;
-
-	private const float ChipRowH = 26f;
-
-	private const int QueueLines = 6;
-
-	private const int RowCount = 16;
-
-	internal const int PageSize = 16;
-
-	private const float HuntColPitch = 320f;
-
-	private const float HuntBtnW = 212f;
-
-	private const float HuntStateX = 216f;
-
-	private const float HuntRowH = 27f;
-
-	private static readonly float[] ToolW = new float[7] { 62f, 62f, 92f, 106f, 104f, 68f, 68f };
-
-	private const float ToolGap = 8f;
-
-	private const int AlwaysTools = 5;
-
-	private readonly AutoWindowActions actions;
-
-	private readonly string[] worldNames = new string[16];
-
-	private readonly string[] rowKeys = new string[16];
-
-	private readonly NodeBase?[] tools = new NodeBase[7];
-
-	private bool setupDone;
-
-	private float lastHeight = 430f;
-
-	private float lastViewH;
-
-	private readonly List<NodeBase> allNodes = new List<NodeBase>();
-
-	private float lastW = 660f;
-
-	private float lastScrollW;
-
-	private ScrollingNode<ResNode>? scroll;
-
-	private ResNode? content;
-
-	private TextNode? hit1;
-
-	private TextNode? hit2;
-
-	private TextNode? worldCaption;
-
-	private TextNode? queueTitle;
-
-	private TextNode? pageLabel;
-
-	private TextNode? hints;
-
-	private TextNode? counts;
-
-	private TextNode? status;
-
-	private TextNode? skipped;
-
-	private TextButtonNode? clearHit;
-
-	private TextButtonNode? bPrev;
-
-	private TextButtonNode? bNext;
-
-	private TextButtonNode? bRun;
-
-	private ColorImageNode? sepLine;
-
-	private readonly NativeCheckOption?[] chips = new NativeCheckOption[16];
-
-	private readonly TextNode?[] queueLines = new TextNode[6];
-
-	private readonly NativeCheckOption?[] huntButtons = new NativeCheckOption[16];
-
-	private readonly TextNode?[] huntStates = new TextNode[16];
-
-	internal bool SuppressClosed;
-
-	internal AutoWindow(AutoWindowActions actions)
-	{
-		this.actions = actions;
-	}
-
-	protected unsafe override void OnSetup(AtkUnitBase* addon, Span<AtkValue> atkValueSpan)
-	{
-		SetWindowSize(new Vector2(660f, 430f));
-		Vector2 contentStartPosition = ContentStartPosition;
-		scroll = new ScrollingNode<ResNode>
-		{
-			Position = contentStartPosition,
-			Size = new Vector2(636f, 430f - contentStartPosition.Y - 8f),
-			AutoHideScrollBar = true,
-			ScrollSpeed = 32
-		};
-		scroll.AttachNode(this);
-		content = scroll.ContentNode;
-		hit1 = T(contentStartPosition, 480f, 20f, 14u, "");
-		hit2 = T(contentStartPosition, 480f, 16f, 11u, "");
-		clearHit = B(contentStartPosition, 150f, 26f, "知道了，清掉提示", () =>
-		{
-			actions.ClearHit();
-		});
-		tools[0] = new NativeRadioOption(() =>
-		{
-			actions.GroupStyle();
-		});
-		tools[1] = new NativeRadioOption(() =>
-		{
-			actions.CardStyle();
-		});
-		tools[2] = new NativeCheckOption(() =>
-		{
-			actions.ToggleOnlyOpen();
-		});
-		tools[3] = new NativeCheckOption(() =>
-		{
-			actions.ToggleHud();
-		});
-		tools[4] = new NativeCheckOption(() =>
-		{
-			actions.ToggleAllWorlds();
-		});
-		tools[5] = B(contentStartPosition, ToolW[5], 24f, "全选服", () =>
-		{
-			actions.SelectAllWorlds();
-		});
-		tools[6] = B(contentStartPosition, ToolW[6], 24f, "清空服", () =>
-		{
-			actions.ClearWorlds();
-		});
-		for(int i=0;i<5;i++){tools[i].AttachNode(content);allNodes.Add(tools[i]);}
-		sepLine = new ColorImageNode
-		{
-			Position = contentStartPosition,
-			Size = new Vector2(636f, 1f),
-			Color = DividerColor
-		};
-		allNodes.Add(sepLine);
-		sepLine.AttachNode(content);
-		worldCaption = T(contentStartPosition, 636f, 16f, 11u, "");
-		worldCaption.TextColor = MutedText;
-		for (int num = 0; num < 16; num++)
-		{
-			int idx = num;
-			chips[num] = new NativeCheckOption(() =>
-			{
-				ClickWorld(idx);
-			});
-			chips[num].AttachNode(content);allNodes.Add(chips[num]);
-		}
-		queueTitle = T(contentStartPosition, 636f, 18f, 12u, "");
-		queueTitle.TextColor = MutedText;
-		for (int num2 = 0; num2 < 6; num2++)
-		{
-			queueLines[num2] = T(contentStartPosition, 630f, 16f, 11u, "");
-		}
-		pageLabel = T(contentStartPosition, 446f, 20f, 12u, "");
-		bPrev = B(contentStartPosition, 90f, 24f, "← 上一页", () =>
-		{
-			actions.PrevPage();
-		});
-		bNext = B(contentStartPosition, 90f, 24f, "下一页 →", () =>
-		{
-			actions.NextPage();
-		});
-		for (int num3 = 0; num3 < 16; num3++)
-		{
-			int idx2 = num3;
-			huntButtons[num3] = new NativeCheckOption(() =>
-			{
-				ClickHunt(idx2);
-			});
-			huntButtons[num3].AttachNode(content);allNodes.Add(huntButtons[num3]);
-			huntStates[num3] = T(contentStartPosition, 100f, 18f, 10u, "");
-			huntStates[num3].TextColor = MutedText;
-		}
-		hints = T(contentStartPosition, 636f, 16f, 10u, "");
-		hints.TextColor = MutedText;
-		bRun = B(contentStartPosition, 160f, 28f, "开始自动前往", () =>
-		{
-			actions.StartStop();
-		});
-		counts = T(contentStartPosition, 466f, 20f, 11u, "");
-		status = T(contentStartPosition, 636f, 18f, 11u, "");
-		skipped = T(contentStartPosition, 636f, 16f, 10u, "");
-		setupDone = true;
-			base.OnSetup(addon, atkValueSpan);
-	}
-
-	private TextNode T(Vector2 pos, float w, float h, uint fontSize, string value)
-	{
-		TextNode textNode = new TextNode
-		{
-			Position = pos,
-			Size = new Vector2(w, h),
-			FontSize = fontSize,
-			String = value
-		};
-		allNodes.Add(textNode);
-		textNode.AttachNode(content);
-		return textNode;
-	}
-
-	private TextButtonNode B(Vector2 pos, float w, float h, string label, Action onClick)
-	{
-		TextButtonNode textButtonNode = new TextButtonNode
-		{
-			Position = pos,
-			Size = new Vector2(w, h),
-			String = label,
-			OnClick = onClick
-		};
-		NativeButtonStyle.Prepare(textButtonNode);
-		NativeButtonStyle.InitHover(textButtonNode);
-		allNodes.Add(textButtonNode);
-		textButtonNode.AttachNode(content);
-		return textButtonNode;
-	}
-
-	private void ClickWorld(int i)
-	{
-		string text = worldNames[i];
-		if (text.Length > 0)
-		{
-			actions.ToggleWorld(text);
-		}
-	}
-
-	private void ClickHunt(int i)
-	{
-		string text = rowKeys[i];
-		if (text.Length > 0)
-		{
-			actions.ToggleHunt(text);
-		}
-	}
-
-	internal void Apply(AutoWindowSnapshot s)
-	{
-		if (!setupDone)
-		{
-			return;
-		}
-		NativeButtonStyle.FitText(hit1, s.ShowHitBar ? s.Hit1 : "", 480f);
-		NativeButtonStyle.FitText(hit2, s.ShowHitBar ? s.Hit2 : "", 480f);
-		NativeButtonStyle.Apply(clearHit, "知道了，清掉提示", 190f, 26f, selected: false);
-		string[] array = new string[7] { "分组", "卡片", "只看开闸", "触发悬浮窗", "全部服务器", "全选服", "清空服" };
-		bool[] array2 = new bool[7] { s.StyleGroup, s.StyleCard, s.OnlyOpen, s.HudOpen, s.AllWorlds, false, false };
-		for (int i = 0; i < tools.Length; i++)
-		{
-			if (tools[i] is NativeRadioOption radio)radio.Apply(array[i],array2[i],150);
-			else if(tools[i] is NativeCheckOption check)check.Apply(array[i],array2[i],150);
-			else
-			{
-				NativeButtonStyle.Apply((TextButtonNode)tools[i], array[i], 150f, 24f, selected: false);
-			}
-		}
-		NativeButtonStyle.FitText(worldCaption, s.WorldCaption, 636f);
-		bool showChips = s.Ready && !s.AllWorlds;
-		for (int j = 0; j < 16; j++)
-		{
-			string text = ((j < s.Worlds.Count) ? s.Worlds[j] : "");
-			worldNames[j] = text;
-			bool flag = j < s.WorldOn.Count && s.WorldOn[j];
-			chips[j].Apply(text,flag,140,textColor:ServerColors.ForWorld(text));
-		}
-		NativeButtonStyle.FitText(queueTitle, s.QueueTitle, 300f);
-		for (int k = 0; k < 6; k++)
-		{
-			NativeButtonStyle.FitText(queueLines[k], (k < s.QueueLines.Count) ? s.QueueLines[k] : "", 636f);
-		}
-		NativeButtonStyle.FitText(pageLabel, $"选择要触发的 S · 共 {s.Hunts.Count} 只 · 第 {s.Page + 1}/{Math.Max(1, s.PageCount)} 页", 360f);
-		int num = s.Page * 16;
-		for (int l = 0; l < 16; l++)
-		{
-			AutoHuntRow autoHuntRow = ((num + l < s.Hunts.Count) ? s.Hunts[num + l] : null);
-			rowKeys[l] = autoHuntRow?.Key ?? "";
-			huntButtons[l].Apply(autoHuntRow?.Label??"",autoHuntRow?.Checked??false,200);
-			NativeButtonStyle.FitText(huntStates[l], autoHuntRow?.Right ?? "", 140f);
-		}
-		NativeButtonStyle.Apply(bPrev, "← 上一页", 120f, 24f, selected: false);
-		NativeButtonStyle.Apply(bNext, "下一页 →", 120f, 24f, selected: false);
-		NativeButtonStyle.FitText(hints, s.Hints, 636f);
-		bool flag2 = s.RunLabel.Length > 0 && s.RunLabel != "开始自动前往";
-		if (!flag2)
-		{
-			foreach (AutoHuntRow hunt in s.Hunts)
-			{
-				if (hunt.Checked)
-				{
-					flag2 = true;
-					break;
-				}
-			}
-		}
-		NativeButtonStyle.RunButton(bRun, s.RunLabel, 210f, 28f, flag2);
-		NativeButtonStyle.FitText(counts, s.Counts, 320f);
-		NativeButtonStyle.FitText(status, s.Status, 636f);
-		NativeButtonStyle.FitText(skipped, s.Skipped, 636f);
-		Reflow(s, showChips);
-	}
-
-	private void Reflow(AutoWindowSnapshot s, bool showChips)
+    private readonly ScrollingNode<ResNode> scroll;
+    protected float Y;
+    protected float Width;
+
+    protected QueueWindowBody(ResponsiveAddon owner, int scrollSpeed)
     {
-        if(content==null||scroll==null) return;
-        float w=BodyWidth-12,y=0;
-        hit1.IsVisible=hit2.IsVisible=clearHit.IsVisible=s.ShowHitBar;
-        if(s.ShowHitBar) {hit1.Fit(w,14,true);hit2.Fit(w,11,true);y=Flow(w,y,hit1);y=Flow(w,y,hit2);y=Flow(w,y,clearHit);}
-        for(int i=0;i<tools.Length;i++)tools[i].IsVisible=i<5||showChips;
-        y=Flow(w,y,tools[0],tools[1]);
-        for(int i=2;i<5;i++)y=Flow(w,y,tools[i]);
-        if(showChips)y=Flow(w,y,tools[5],tools[6]);
-        sepLine.Position=new Vector2(0,y);sepLine.Width=w;y+=8;
-        worldCaption.Fit(w,11,true);y=Flow(w,y,worldCaption);
-        for(int i=0;i<chips.Length;i++)chips[i].IsVisible=showChips&&i<s.Worlds.Count;
-        if(showChips)y=Flow(w,y,chips);
-        queueTitle.Fit(w,12);y=Flow(w,y,queueTitle);
-        for(int i=0;i<queueLines.Length;i++){queueLines[i].IsVisible=i<s.QueueLines.Count;if(queueLines[i].IsVisible){queueLines[i].Fit(w,11,true);y=Flow(w,y,queueLines[i]);}}
-        pageLabel.Fit(w,12);y=Flow(w,y,pageLabel);bPrev.IsVisible=s.Page>0;bNext.IsVisible=s.Page+1<s.PageCount;y=Flow(w,y,bPrev,bNext);
-        for(int i=0;i<huntButtons.Length;i++)
-        {
-            var hunt=s.Page*16+i<s.Hunts.Count?s.Hunts[s.Page*16+i]:null;huntButtons[i].IsVisible=huntStates[i].IsVisible=hunt!=null;if(hunt==null)continue;
-            huntButtons[i].Apply(hunt.Label,hunt.Checked,w,w);
-            y=Flow(w,y,huntButtons[i]);
-            huntStates[i].Fit(w,11,true);y=Flow(w,y,huntStates[i]);
-        }
-        counts.Fit(w,11,true);y=Flow(w,y,bRun);y=Flow(w,y,counts);
-        foreach(var text in new[]{hints,status,skipped}){text.IsVisible=!text.String.IsEmpty;if(text.IsVisible){text.Fit(w,11,true);y=Flow(w,y,text);}}
-        scroll.Position=ContentStartPosition;scroll.Size=new Vector2(BodyWidth,BodyHeight);content.Height=MathF.Max(y+8,BodyHeight);scroll.RecalculateSizes();scroll.ScrollBarNode.UpdateScrollParams();
+        scroll = new() { AutoHideScrollBar = true, ScrollSpeed = scrollSpeed, IsVisible = false };
+        scroll.AttachNode(owner);
     }
 
-	protected unsafe override void OnHide(AtkUnitBase* addon)
-	{
-		base.OnHide(addon);
-		if (!SuppressClosed)
-		{
-			actions.Closed();
-		}
-	}
+    protected T Attach<T>(T node) where T : NodeBase
+    {
+        node.AttachNode(scroll.ContentNode);
+        return node;
+    }
 
-	protected unsafe override void OnFinalize(AtkUnitBase* addon)
-	{
-		base.OnFinalize(addon);
-		setupDone = false;
-	}
+    protected TextNode Text(bool muted = false)
+    {
+        var node = new TextNode();
+        if (muted) node.TextColor = new(.52f, .56f, .62f, 1);
+        return Attach(node);
+    }
+
+    protected TextButtonNode Button(string label, Action click)
+    {
+        var node = new TextButtonNode { String = label, OnClick = click };
+        NativeButtonStyle.Prepare(node);
+        NativeButtonStyle.InitHover(node);
+        return Attach(node);
+    }
+
+    protected void Begin(float bodyWidth)
+    {
+        Y = 0;
+        Width = MathF.Floor(bodyWidth) - 12;
+    }
+
+    protected void Row(NodeBase node)
+    {
+        var position = new Vector2(0, Y);
+        if (node.Position != position) node.Position = position;
+        Y += node.Height + 6;
+    }
+
+    protected void Line(TextNode node, string text, uint font = 11)
+    {
+        node.String = text;
+        node.Fit(Width, font, true);
+        Row(node);
+    }
+
+    protected void Finish(Vector2 position, Vector2 viewport)
+    {
+        float height = MathF.Max(Y + 8, viewport.Y);
+        bool changed = scroll.ContentNode.Height != height;
+        if (changed) scroll.ContentNode.Height = height;
+        if (scroll.Position != position) scroll.Position = position;
+        // Setting Size already recalculates scroll parameters and restores the offset.
+        if (scroll.Size != viewport) scroll.Size = viewport;
+        else if (changed) scroll.ScrollBarNode.UpdateScrollParams();
+        if (!scroll.IsVisible) scroll.IsVisible = true;
+    }
+}
+
+internal sealed class AutoWindow(AutoWindowActions actions) : ResponsiveAddon
+{
+    internal const float W = 660, DefaultH = 430;
+    internal const int PageSize = 16;
+    private Controls? controls;
+    internal bool SuppressClosed;
+
+    protected unsafe override void OnSetup(AtkUnitBase* addon, Span<AtkValue> values)
+    {
+        controls = null;
+        SetWindowSize(new(W, DefaultH));
+        var body = new Controls(this, actions);
+        base.OnSetup(addon, values);
+        controls = body;
+    }
+
+    internal void Apply(AutoWindowSnapshot snapshot) => controls?.Apply(snapshot, ContentStartPosition, new(BodyWidth, BodyHeight));
+
+    protected unsafe override void OnHide(AtkUnitBase* addon)
+    {
+        base.OnHide(addon);
+        if (!SuppressClosed) actions.Closed();
+    }
+
+    protected unsafe override void OnFinalize(AtkUnitBase* addon)
+    {
+        controls = null;
+        base.OnFinalize(addon);
+    }
+
+    private sealed class Controls : QueueWindowBody
+    {
+        private readonly TextNode hit1, hit2, worldCaption, queueTitle, pageLabel, hints, counts, status, skipped;
+        private readonly TextButtonNode clearHit, selectAll, clearAll, previous, next, run;
+        private readonly NativeRadioOption group, card;
+        private readonly NativeCheckOption onlyOpen, hud, allWorlds;
+        private readonly ThemedColorImageNode divider;
+        private readonly NativeCheckOption[] worlds = new NativeCheckOption[16];
+        private readonly string?[] worldNames = new string?[16];
+        private readonly TextNode[] queueLines = new TextNode[6];
+        private readonly NativeCheckOption[] hunts = new NativeCheckOption[PageSize];
+        private readonly string?[] huntKeys = new string?[PageSize];
+        private readonly TextNode[] huntStates = new TextNode[PageSize];
+
+        internal Controls(AutoWindow owner, AutoWindowActions actions) : base(owner, 32)
+        {
+            hit1 = Text();
+            hit2 = Text();
+            clearHit = Button("知道了，清掉提示", actions.ClearHit);
+            group = Attach(new NativeRadioOption(actions.GroupStyle));
+            card = Attach(new NativeRadioOption(actions.CardStyle));
+            onlyOpen = Attach(new NativeCheckOption(actions.ToggleOnlyOpen));
+            hud = Attach(new NativeCheckOption(actions.ToggleHud));
+            allWorlds = Attach(new NativeCheckOption(actions.ToggleAllWorlds));
+            selectAll = Button("全选服", actions.SelectAllWorlds);
+            clearAll = Button("清空服", actions.ClearWorlds);
+            divider = Attach(new ThemedColorImageNode { Height = 1, Color = new(.24f, .26f, .3f, 1) });
+            worldCaption = Text(muted: true);
+            for (int i = 0; i < worlds.Length; i++)
+            {
+                int index = i;
+                worlds[i] = Attach(new NativeCheckOption(() =>
+                {
+                    if (worldNames[index] is { Length: > 0 } name) actions.ToggleWorld(name);
+                }));
+            }
+            queueTitle = Text(muted: true);
+            for (int i = 0; i < queueLines.Length; i++) queueLines[i] = Text();
+            pageLabel = Text();
+            previous = Button("← 上一页", actions.PrevPage);
+            next = Button("下一页 →", actions.NextPage);
+            for (int i = 0; i < hunts.Length; i++)
+            {
+                int index = i;
+                hunts[i] = Attach(new NativeCheckOption(() =>
+                {
+                    if (huntKeys[index] is { Length: > 0 } key) actions.ToggleHunt(key);
+                }));
+                huntStates[i] = Text(muted: true);
+            }
+            hints = Text(muted: true);
+            run = Button("开始自动前往", actions.StartStop);
+            counts = Text();
+            status = Text();
+            skipped = Text();
+        }
+
+        internal void Apply(AutoWindowSnapshot s, Vector2 position, Vector2 viewport)
+        {
+            Begin(viewport.X);
+            hit1.IsVisible = hit2.IsVisible = clearHit.IsVisible = s.ShowHitBar;
+            if (s.ShowHitBar)
+            {
+                Line(hit1, s.Hit1, 14);
+                Line(hit2, s.Hit2);
+                NativeButtonStyle.Apply(clearHit, "知道了，清掉提示", Width, 26, false);
+                Row(clearHit);
+            }
+
+            group.Apply("分组", s.StyleGroup, 150);
+            card.Apply("卡片", s.StyleCard, 150);
+            Y = Flow(Width, Y, group, card);
+            onlyOpen.Apply("只看开闸", s.OnlyOpen, 150);
+            hud.Apply("触发悬浮窗", s.HudOpen, 150);
+            allWorlds.Apply("全部服务器", s.AllWorlds, 150);
+            Row(onlyOpen);
+            Row(hud);
+            Row(allWorlds);
+            ApplyWorlds(s);
+
+            Line(queueTitle, s.QueueTitle, 12);
+            for (int i = 0; i < queueLines.Length; i++)
+            {
+                queueLines[i].IsVisible = i < s.QueueLines.Count;
+                if (i < s.QueueLines.Count) Line(queueLines[i], s.QueueLines[i]);
+            }
+            ApplyHunts(s);
+
+            bool canRun = s.RunLabel is not ("" or "开始自动前往") || s.Hunts.Exists(static hunt => hunt.Checked);
+            NativeButtonStyle.RunButton(run, s.RunLabel, MathF.Min(210, Width), 28, canRun);
+            Row(run);
+            Line(counts, s.Counts);
+            OptionalLine(hints, s.Hints);
+            OptionalLine(status, s.Status);
+            OptionalLine(skipped, s.Skipped);
+            Finish(position, viewport);
+        }
+
+        private void ApplyWorlds(AutoWindowSnapshot s)
+        {
+            bool show = s.Ready && !s.AllWorlds;
+            selectAll.IsVisible = clearAll.IsVisible = show;
+            if (show)
+            {
+                NativeButtonStyle.Apply(selectAll, "全选服", 150, 24, false);
+                NativeButtonStyle.Apply(clearAll, "清空服", 150, 24, false);
+                Y = Flow(Width, Y, selectAll, clearAll);
+            }
+            divider.Width = Width;
+            Row(divider);
+            Line(worldCaption, s.WorldCaption);
+            for (int i = 0; i < worlds.Length; i++)
+            {
+                string? name = show && i < s.Worlds.Count ? s.Worlds[i] : null;
+                worldNames[i] = name;
+                worlds[i].IsVisible = name != null;
+                if (name != null)
+                    worlds[i].Apply(name, i < s.WorldOn.Count && s.WorldOn[i], 140, textColor: ServerColors.ForWorld(name));
+            }
+            if (show) Y = Flow(Width, Y, worlds);
+        }
+
+        private void ApplyHunts(AutoWindowSnapshot s)
+        {
+            Line(pageLabel, $"选择要触发的 S · 共 {s.Hunts.Count} 只 · 第 {s.Page + 1}/{Math.Max(1, s.PageCount)} 页", 12);
+            previous.IsVisible = s.Page > 0;
+            next.IsVisible = s.Page + 1 < s.PageCount;
+            NativeButtonStyle.Apply(previous, "← 上一页", 120, 24, false);
+            NativeButtonStyle.Apply(next, "下一页 →", 120, 24, false);
+            Y = Flow(Width, Y, previous, next);
+            for (int i = 0; i < hunts.Length; i++)
+            {
+                int index = s.Page * PageSize + i;
+                var hunt = (uint)index < (uint)s.Hunts.Count ? s.Hunts[index] : null;
+                huntKeys[i] = hunt?.Key;
+                hunts[i].IsVisible = huntStates[i].IsVisible = hunt != null;
+                if (hunt == null) continue;
+                hunts[i].Apply(hunt.Label, hunt.Checked, Width, Width);
+                Row(hunts[i]);
+                Line(huntStates[i], hunt.Right);
+            }
+        }
+
+        private void OptionalLine(TextNode node, string text)
+        {
+            node.IsVisible = text.Length != 0;
+            if (text.Length != 0) Line(node, text);
+        }
+    }
 }

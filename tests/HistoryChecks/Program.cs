@@ -44,6 +44,39 @@ try
     history.Clear();
     var empty = history.Snapshot(HistoryFilter.All, 4);
     Check(empty.Page == 0 && empty.PageCount == 1 && empty.Rows.Count == 0 && empty.Status.Contains("上限 100 条"), "empty status");
+    int writes = 0;
+    var batch = new BatchedSave(() => writes++);
+    using (batch.Defer())
+    {
+        using (batch.Defer())
+            for (int i = 0; i < 300; i++) batch.Request();
+        Check(writes == 0, "nested refresh cannot write early");
+    }
+    using (batch.Defer()) { }
+    Check(writes == 1, "one write per changed refresh, no write on unchanged refresh");
+    batch.Request();
+    Check(writes == 2, "individual events are saved immediately");
+    try
+    {
+        using var interrupted = batch.Defer();
+        batch.Request();
+        throw new OperationCanceledException();
+    }
+    catch (OperationCanceledException) { }
+    Check(writes == 3, "a failed refresh saves accepted entries and releases its scope");
+    using (history.DeferWrites())
+    {
+        for (int i = 1; i <= 320; i++)
+            history.Add("S" + i, "银泪湖", "", HistoryEventType.Kill, HistorySource.Bear, i * 100);
+        history.NoteOpenState("a", false, "目标", "银泪湖", "", 33000);
+        history.NoteOpenState("a", true, "目标", "银泪湖", "", 33000);
+        Check(history.Snapshot(HistoryFilter.All, 0).Total == 100, "batch visible to UI");
+        Check(JsonSerializer.Deserialize<List<HistoryRecord>>(File.ReadAllText(path), options)!.Count == 0,
+            "no intermediate file written during a refresh");
+    }
+    var after = new SrankHistory(directory.FullName, logs.Add).Snapshot(HistoryFilter.All, 0);
+    Check(after.Total == 100 && after.Rows[0].EventType == HistoryEventType.Spawn && after.Rows[1].MonsterName == "S320",
+        "kill and spawn saved together and newest records retained");
     Check(logs.Count == 0, string.Join(Environment.NewLine, logs));
     Console.WriteLine("S-rank history migration, retention, deduplication and paging passed.");
 }

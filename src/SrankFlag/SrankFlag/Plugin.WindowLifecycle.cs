@@ -45,6 +45,7 @@ public sealed partial class Plugin
 
     private void ClientState_OnLogout(int type, int code)
     {
+        EndTravelSession();
         // Window requests belong to the current login session. Zoning keeps them.
         mainWindowOpen = false;
         settingsWindowOpen = false;

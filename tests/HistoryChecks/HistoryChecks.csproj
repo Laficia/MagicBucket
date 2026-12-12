@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/SrankFlag/SrankFlag/BatchedSave.cs" Link="BatchedSave.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/SrankHistory.cs" Link="SrankHistory.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/HistoryRecord.cs" Link="HistoryRecord.cs" />
     <Compile Include="../../src/SrankFlag/SrankFlag/HistoryFilter.cs" Link="HistoryFilter.cs" />

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Numerics;
 using FFXIVClientStructs.FFXIV.Component.GUI;
@@ -17,115 +16,33 @@ internal sealed class MainWindow : ResponsiveAddon
 {
 	private sealed class RowNodes
 	{
-		internal TextButtonNode Hit;
-
-
-		internal TextNode World;
-
-		internal TextNode Name;
-
+		internal required TextButtonNode Hit;
+		internal required TextNode World;
+		internal required TextNode Name;
 		internal required TextNode ConditionTime;
-		internal string CountdownLabel = "";
-		internal bool? CountdownActive;
+		internal required ProgressBarNode Bar;
+		internal required TextNode Tail;
+		internal required TextNode Badge;
+		internal MainHuntRow? Hunt;
+		internal int BoundIndex = -1;
 
-		internal ProgressBarNode Bar;
-
-		internal TextNode Tail;
-
-		internal TextNode Badge;
-
-		internal int FillW;
+		internal void Hide()
+		{
+			Hunt = null;
+			BoundIndex = -1;
+			Hit.IsVisible = World.IsVisible = Name.IsVisible = ConditionTime.IsVisible =
+				Bar.IsVisible = Tail.IsVisible = Badge.IsVisible = false;
+		}
 	}
 
-	internal const float W = 600f;
-
-	internal const float DefaultH = 800f;
-
-	internal const float FixedWindowH = 800f;
-
-	private const float CW = 576f;
-
-	private const float IconW = 20f;
-
-	private const float WorldW = 100f;
-
-	private const float NameW = 154f;
-
-	private const float BarW = 232f;
-
-	private const float TailW = 32f;
-
-	private const float RowTotalW = 576f;
-
-	private const float IconX = 10f;
-
-	private const float WorldX = 40f;
-
-	private const float NameX = 146f;
-
-	private const float BarX = 306f;
-
-	private const float TailX = 544f;
-
-	private const float RowH = 28f;
 	private const string CountdownWidthSample = "00:00:00";
 	private static readonly float CountdownWidth = NativeButtonStyle.Measure(CountdownWidthSample) + 4;
-
-	private const float BarH = 12f;
-
-	private const float BottomPad = 8f;
-
-	private const float TopInset = 16f;
-
-	private const float SearchW = 240f;
-
-	private const int WorldMenuMax = 16;
-
-	private const int PatchCount = 7;
-
-	private const int MaxRows = 320;
-
-	private const int RowPoolAtSetup = 64;
-
-	private const float RowGap = 6f;
-
-	private const float MaxListViewH = 600f;
-
-	private const float MinListViewH = 160f;
-
-	private const float DetailBtnH = 22f;
-
-	private const float DetailIndent = 20f;
-
-	private const float DetailGap = 14f;
-
-	private const float ScrollBarTrackW = 8f;
-
-	private const float HeaderH = 22f;
 
 	private static readonly string[] HeaderNames = new string[3] { "服务器", "怪名", "概率" };
 
 	private static readonly Vector4 MutedText = new Vector4(0.52f, 0.56f, 0.62f, 1f);
 
-	private static readonly Vector4 TrackColor = new Vector4(0.1f, 0.12f, 0.16f, 0.85f);
-
 	private static readonly Vector4 SelBg = new Vector4(0.78f, 0.66f, 0.36f, 0.2f);
-
-	private static readonly Vector4 Cyan = new Vector4(0.3f, 0.82f, 1f, 1f);
-
-	private static readonly Vector4 ClockWhite = new Vector4(0.9f, 0.98f, 1f, 1f);
-
-	private static readonly Vector4 BarDeep = new Vector4(0.04f, 0.07f, 0.1f, 1f);
-
-	private static readonly Vector4 BarFill = new Vector4(0.95f, 0.78f, 0.28f, 1f);
-
-	private static readonly bool CanaryBar = false;
-
-	private const float CanaryOutX = 544f;
-
-	private const float CanaryOutW = 16f;
-
-	private static readonly Vector4 CanaryRed = new Vector4(1f, 0f, 0f, 1f);
 
 	private static readonly Vector4 ListText = new Vector4(0.86f, 0.89f, 0.94f, 1f);
 
@@ -149,24 +66,9 @@ internal sealed class MainWindow : ResponsiveAddon
 
 	private static readonly Vector4 CondNeutral = new Vector4(0.8f, 0.7f, 0.42f, 1f);
 
-	internal const string TrigBadgeText = "已触发";
-
 	private static readonly Vector4 TrigRed = new Vector4(0.95f, 0.33f, 0.3f, 1f);
 
 	private static readonly Vector4 ActBlocked = new Vector4(0.46f, 0.48f, 0.53f, 1f);
-
-	private const float BadgeW = 40f;
-
-	private static readonly Vector4[] PatchTint = new Vector4[7]
-	{
-		new Vector4(0.46f, 0.48f, 0.54f, 1f),
-		new Vector4(0.22f, 0.42f, 0.8f, 1f),
-		new Vector4(0.24f, 0.66f, 0.9f, 1f),
-		new Vector4(0.82f, 0.2f, 0.22f, 1f),
-		new Vector4(0.5f, 0.26f, 0.78f, 1f),
-		new Vector4(0.76f, 0.8f, 0.68f, 1f),
-		new Vector4(0.86f, 0.68f, 0.22f, 1f)
-	};
 
 	internal static Action<string>? Logger;
 
@@ -174,7 +76,8 @@ internal sealed class MainWindow : ResponsiveAddon
 
 	private readonly List<RowNodes> rows = new List<RowNodes>();
 
-	private readonly List<string> rowKeys = new List<string>();
+	private readonly List<NativeWindowLayout.MainRow> rowLayouts = new();
+	private NativeWindowLayout.Main columns;
 
 	private TextNode? detailLabel;
 
@@ -183,19 +86,9 @@ internal sealed class MainWindow : ResponsiveAddon
 
 	private readonly List<TextButtonNode> detailBtns = new List<TextButtonNode>();
 
-	private readonly List<Action?> detailActions = new List<Action>();
+	private readonly List<Action?> detailActions = new();
 
-	private const int MaxDcButtons = 8;
-
-	private readonly NativeRadioOption?[] dcButtons = new NativeRadioOption[8];
-
-	private readonly List<string> dcNames = new List<string>();
-
-	private bool dcBuilt;
-
-	private readonly List<string> patchKeys = new List<string>();
-
-	private readonly List<string> patchLabels = new List<string>();
+	private readonly NativeRadioOption[] dcButtons = new NativeRadioOption[8];
 
 	private ColorImageNode? selRowBg;
 
@@ -205,21 +98,13 @@ internal sealed class MainWindow : ResponsiveAddon
 
 	private bool detailOk;
 
-	private bool barLogged;
-
-	private ColorImageNode? canaryOut;
-
-	private bool canaryLogged;
-
 	private ResNode? fixedRoot;
 
 	private NodeBase? attachParent;
 
-	private ColorImageNode? trackNode;
-
 	private TextButtonNode? hintTag;
 
-	private readonly TextButtonNode?[] sortHeaders = new TextButtonNode[3];
+	private readonly List<TextButtonNode> sortHeaders = new(3);
 
 	private SortBy sortBy;
 
@@ -239,17 +124,11 @@ internal sealed class MainWindow : ResponsiveAddon
 
 	private string patchSoloKey = "";
 
-	private readonly string[] patchKeysArr = new string[7];
-
-	private readonly string[] worldNames = new string[16];
-
 	private bool setupDone;
 
 	private bool onSetupOk = true;
 
 	private bool applyLogged;
-
-	private string rowFailSig = "";
 
 	private bool menuOpen;
 	private SortBy? headerFilter;
@@ -258,21 +137,11 @@ internal sealed class MainWindow : ResponsiveAddon
 	private TextButtonNode? previousPage, nextPage, closeFilter;
 	private TextNode? filterCaption;
 
-	private bool searchInitialized;
-
 	private bool suppressSearch;
-
-	private bool syncedExpand;
 
 	private string selectedKey = "";
 
 	private string expandedKey = "";
-
-
-	private float lastViewH;
-
-	private float lastScrollW;
-
 
 	private ScrollingNode<ResNode>? scroll;
 
@@ -280,15 +149,11 @@ internal sealed class MainWindow : ResponsiveAddon
 
 	private TextInputNode? searchInput;
 
-	private TextButtonNode? bDc;
-
 	private TextButtonNode? bRefresh;
 
 	private TextButtonNode? bAuto;
 
 	private TextButtonNode? bLegacy;
-
-	private TextButtonNode? bMini;
 
 	private TextButtonNode? bStop;
 
@@ -308,9 +173,9 @@ internal sealed class MainWindow : ResponsiveAddon
 
 	private TextButtonNode? bWorldCurrent;
 
-	private readonly NativeCheckOption?[] worldMenuItems = new NativeCheckOption[16];
+	private readonly NativeCheckOption[] worldMenuItems = new NativeCheckOption[16];
 
-	private readonly NativeCheckOption?[] patchButtons = new NativeCheckOption[7];
+	private readonly NativeCheckOption[] patchButtons = new NativeCheckOption[7];
 
 	private TextNode? listTitle;
 
@@ -356,83 +221,6 @@ internal sealed class MainWindow : ResponsiveAddon
 		}
 	}
 
-	private static void SetT(TextButtonNode? b, string? text)
-	{
-		if (b == null)
-		{
-			return;
-		}
-		try
-		{
-			b.String = text ?? "";
-		}
-		catch (Exception ex)
-		{
-			Log("[原生UI] 按钮文本写入失败：" + ex.GetType().Name);
-		}
-	}
-
-	private static void ShowNode(NodeBase? n, bool v)
-	{
-		if (n == null)
-		{
-			return;
-		}
-		try
-		{
-			n.IsVisible = v;
-		}
-		catch
-		{
-		}
-	}
-
-	private static void KeepOpaque(NodeBase? n)
-	{
-		if (n == null)
-		{
-			return;
-		}
-		try
-		{
-			n.Alpha = 1f;
-		}
-		catch
-		{
-		}
-	}
-
-	private void RowStep(string stage, Action a, string who)
-	{
-		try
-		{
-			a();
-		}
-		catch (Exception ex)
-		{
-			string text = stage + "|" + ex.GetType().Name;
-			if (!(text == rowFailSig))
-			{
-				rowFailSig = text;
-				Log($"[原生UI] 列表行[{stage}]失败（{who}）：{ex}");
-			}
-		}
-	}
-
-	private int PaintBar(ColorImageNode bg, ColorImageNode fg, float trackW, float barH, float prog)
-	{
-		int num = (ushort)Math.Clamp(trackW * prog, 0f, trackW);
-		int num2 = (ushort)(trackW - (float)num);
-		fg.Size = new Vector2(num, barH);
-		bg.Size = new Vector2(num2, barH);
-		if (!barLogged)
-		{
-			barLogged = true;
-			Log($"[原生UI] 血条诊断 prog={prog:F3} fgW={num} bgW={num2} fg实宽={fg.Width:F0} bg实宽={bg.Width:F0} fgVis={fg.IsVisible} bgVis={bg.IsVisible} fgColor={fg.Color}");
-		}
-		return num;
-	}
-
 	internal MainWindow(MainActions actions)
 	{
 		this.actions = actions;
@@ -443,28 +231,22 @@ internal sealed class MainWindow : ResponsiveAddon
 		SetWindowSize(new Vector2(600f, 800f));
 		Vector2 contentStartPosition = ContentStartPosition;
 		rows.Clear();
-		rowKeys.Clear();
+		rowLayouts.Clear();
 		detailBtns.Clear();
 		detailActions.Clear();
 		detailLabel = null;
 		detailCond = null;
 		detailTime = detailRange = null;
 		detailBuilt = false;
-		dcBuilt = false;
+		onSetupOk = true;
 		selRowBg = (selFrameLeft = null);
-		searchInitialized = false;
-		canaryOut = null;
-		canaryLogged = false;
+		suppressSearch = false;
 		fixedRoot = null;
 		headerFilter = null;
 		filterPage = 0;
-		trackNode = null;
 		hintTag = null;
 		attachParent = null;
-		for (int i = 0; i < sortHeaders.Length; i++)
-		{
-			sortHeaders[i] = null;
-		}
+		sortHeaders.Clear();
 		try
 		{
 			fixedRoot = new ResNode
@@ -482,13 +264,6 @@ internal sealed class MainWindow : ResponsiveAddon
 			};
 			scroll.AttachNode(this);
 			scroll.ScrollBarNode.IsAcceptingMouseWheelEvents = true;
-			trackNode = new ColorImageNode
-			{
-				Size = new Vector2(8f, 1f),
-				Color = TrackColor
-			};
-			trackNode.AttachNode(scroll, NodePosition.AsFirstChild);
-			trackNode.IsVisible = false;
 			content = scroll.ContentNode;
 			fixedRoot.AttachNode(content);
 			attachParent = fixedRoot;
@@ -514,14 +289,8 @@ internal sealed class MainWindow : ResponsiveAddon
 			NativeButtonStyle.SoftenTextInput(searchInput);
 			bClearSearch = B(contentStartPosition, 34f, 26f, "×", () =>
 			{
-				suppressSearch = true;
-				searchInput.String = "";
-				suppressSearch = false;
+				SetSearchText("");
 				actions.Search("");
-			});
-			bDc = B(contentStartPosition, 100f, 26f, "大区", () =>
-			{
-				actions.NextDc();
 			});
 			bRefresh = B(contentStartPosition, 84f, 26f, "刷新", () =>
 			{
@@ -540,11 +309,6 @@ internal sealed class MainWindow : ResponsiveAddon
 				actions.OpenAuto();
 			});
 			bLegacy = B(contentStartPosition, 100f, 26f, "原版窗口", actions.OpenClassic);
-			bMini = B(contentStartPosition, 64f, 26f, "收起", () =>
-			{
-				actions.Mini();
-			});
-			bMini.IsVisible = false;
 			bStop = B(contentStartPosition, 64f, 26f, "停止", () =>
 			{
 				actions.StopAll();
@@ -552,6 +316,7 @@ internal sealed class MainWindow : ResponsiveAddon
 			bWorldMenu = B(contentStartPosition, 220f, 26f, "服务器", () =>
 			{
 				menuOpen = !menuOpen;
+				if (lastSnapshot is { } current) Reflow(current);
 			});
 			bOnlyOpen = new NativeCheckOption(() =>
 			{
@@ -577,58 +342,51 @@ internal sealed class MainWindow : ResponsiveAddon
 				actions.CurrentWorldOnly();
 				menuOpen = false;
 			});
-			for (int num = 0; num < 16; num++)
+			for (int i = 0; i < worldMenuItems.Length; i++)
 			{
-				int idx = num;
-				worldMenuItems[num] = new NativeCheckOption(() =>
+				int slot = i;
+				worldMenuItems[i] = new NativeCheckOption(() =>
 				{
-					string text = worldNames[idx];
-					if (text.Length > 0)
-					{
-						actions.ToggleWorld(text);
-					}
-				});
-				worldMenuItems[num].AttachNode(fixedRoot);
+					if (lastSnapshot is { } current && slot < current.Worlds.Count)
+						actions.ToggleWorld(current.Worlds[slot]);
+				}) { IsVisible = false };
+				worldMenuItems[i].AttachNode(fixedRoot);
 			}
-			for (int num2 = 0; num2 < 7; num2++)
+			for (int i = 0; i < patchButtons.Length; i++)
 			{
-				int idx2 = num2;
-				patchButtons[num2] = new NativeCheckOption(() =>
+				int slot = i;
+				patchButtons[i] = new NativeCheckOption(() =>
 				{
-					if(patchKeysArr[idx2].Length>0)actions.TogglePatch(patchKeysArr[idx2]);
-				});
-				patchButtons[num2].AttachNode(fixedRoot);
-				WirePatchClick(patchButtons[num2], idx2);
-				patchButtons[num2].IsVisible = false;
+					if (lastSnapshot is { } current && slot < current.PatchKeys.Count)
+						actions.TogglePatch(current.PatchKeys[slot]);
+				}) { IsVisible = false };
+				patchButtons[i].AttachNode(fixedRoot);
+				WirePatchClick(patchButtons[i], i);
 			}
-			for (int num3 = 0; num3 < 8; num3++)
+			for (int i = 0; i < dcButtons.Length; i++)
 			{
-				int idx3 = num3;
-				dcButtons[num3] = new NativeRadioOption(() =>
+				int slot = i;
+				dcButtons[i] = new NativeRadioOption(() =>
 				{
-					if (idx3 < dcNames.Count)
-					{
-						actions.SelectDc(dcNames[idx3]);
-					}
-				});
-				dcButtons[num3].AttachNode(fixedRoot);
-				dcButtons[num3].IsVisible = false;
+					if (lastSnapshot is { } current && slot < current.Dcs.Count)
+						actions.SelectDc(current.Dcs[slot]);
+				}) { IsVisible = false };
+				dcButtons[i].AttachNode(fixedRoot);
 			}
 			listTitle = T(contentStartPosition, 500f, 20f, 12u, "");
 			hintTag = B(contentStartPosition, 86f, 18f, "右键详情", () =>
 			{
-				int index = selectedKey.Length > 0 ? rowKeys.IndexOf(selectedKey) : -1;
-				ToggleDetails(index >= 0 ? index : 0);
+				if (lastSnapshot is not { } snapshot || snapshot.Hunts.Count == 0) return;
+				var hunt = snapshot.Hunts.Find(row => row.Key == selectedKey) ?? snapshot.Hunts[0];
+				ToggleDetails(hunt.Key);
 			});
-			for (int num4 = 0; num4 < 3; num4++)
+			for (int i = 0; i < HeaderNames.Length; i++)
 			{
-				SortBy by = (SortBy)num4;
-				sortHeaders[num4] = B(contentStartPosition, 78f, 22f, "", () =>
-				{
-					SetSort(by);
-				});
-				NativeButtonStyle.SortHeader(sortHeaders[num4], HeaderNames[num4] + " ↕", 22f, on: false);
-				if (by != SortBy.Probability) WireHeaderFilter(sortHeaders[num4], by);
+				SortBy by = (SortBy)i;
+				var button = B(contentStartPosition, 78f, 22f, "", () => SetSort(by));
+				NativeButtonStyle.SortHeader(button, HeaderNames[i] + " ↕", 22f, on: false);
+				if (by != SortBy.Probability) WireHeaderFilter(button, by);
+				sortHeaders.Add(button);
 			}
 			filterCaption = T(contentStartPosition, 118, 24, 12u, "");
 			previousPage = B(contentStartPosition, 68, 24, "上一页", () => ChangeFilterPage(-1));
@@ -641,22 +399,21 @@ internal sealed class MainWindow : ResponsiveAddon
 				filterItems[index] = new NativeCheckOption(() => ToggleFilterItem(slot)) { IsVisible = false };
 				filterItems[index].AttachNode(fixedRoot);
 			}
+			NativeButtonStyle.GhostButton(bConditions, "条件订阅", 26, false);
+			NativeButtonStyle.ClearBadge(bClearSearch, 24f);
+			NativeButtonStyle.Apply(bAuto, "前往", 96f, 26f, selected: false);
+			NativeButtonStyle.Apply(bStop, "停止", 80f, 26f, selected: false);
+			NativeButtonStyle.MiniAction(bWorldAll, "全服", 22f, on: false);
+			NativeButtonStyle.MiniAction(bWorldClear, "清空", 22f, on: false);
+			NativeButtonStyle.MiniAction(bWorldCurrent, "本服", 22f, on: false);
+			NativeButtonStyle.HintTag(hintTag, "右键详情", 100f, 18f);
+			NativeButtonStyle.GhostButton(bSettings, "设置", 24f, false);
+			NativeButtonStyle.GhostButton(bHistory, "历史", 24f, false);
 			counts.TextColor = MutedText;
 			attachParent = null;
 			status = T(contentStartPosition, 576f, 20f, 11u, "");
 			status.TextColor = MutedText;
 			EnsureRows(12);
-			if (CanaryBar)
-			{
-				canaryOut = new ColorImageNode
-				{
-					Position = contentStartPosition,
-					Size = new Vector2(16f, 12f),
-					Color = CanaryRed
-				};
-				canaryOut.AttachNode(content);
-				canaryOut.IsVisible = false;
-			}
 			setupDone = true;
 			base.OnSetup(addon, atkValueSpan);
 		}
@@ -696,7 +453,7 @@ internal sealed class MainWindow : ResponsiveAddon
 	private void EnsureRows(int need)
 	{
 		Vector2 contentStartPosition = ContentStartPosition;
-		while (rows.Count < need && rows.Count < 320)
+		while (rows.Count < need)
 		{
 			int idx = rows.Count;
 			TextButtonNode textButtonNode = B(contentStartPosition, 576f, 28f, "", () =>
@@ -763,18 +520,8 @@ internal sealed class MainWindow : ResponsiveAddon
 			rowNodes.Bar.AttachNode(content);
 			rowNodes.Tail.AttachNode(content);
 			rowNodes.Badge.AttachNode(content);
-			TextButtonNode hit = rowNodes.Hit;
-			TextNode world = rowNodes.World;
-			TextNode name = rowNodes.Name;
-			TextNode tail = rowNodes.Tail;
-			bool flag = (rowNodes.Badge.IsVisible = false);
-			bool flag3 = (tail.IsVisible = flag);
-			bool flag7 = (rowNodes.Bar.IsVisible = flag3);
-			bool flag9 = (name.IsVisible = flag7);
-			bool flag11 = (world.IsVisible = flag9);
-			hit.IsVisible = flag11;
+			rowNodes.Hide();
 			rows.Add(rowNodes);
-			rowKeys.Add("");
 		}
 	}
 
@@ -782,33 +529,14 @@ internal sealed class MainWindow : ResponsiveAddon
 	{
 		AtkEventListener.Delegates.ReceiveEvent callback = (AtkEventListener* _, AtkEventType _, int _, AtkEvent* _, AtkEventData* data) =>
 		{
-			if (data != null)
-			{
-				byte buttonId = data->MouseData.ButtonId;
-				if (buttonId == 1)
-				{
-					string text = patchKeysArr[idx] ?? "";
-					if (text.Length != 0)
-					{
-						long tickCount = Environment.TickCount64;
-						string text2 = text + "|" + buttonId;
-						if (!(text2 == patchSoloKey) || tickCount - patchSoloTick >= 300)
-						{
-							patchSoloTick = tickCount;
-							patchSoloKey = text2;
-							Log($"[SrankFlag.UI] 版本点击: {text}, btn={buttonId}");
-							if (buttonId == 1)
-							{
-								actions.SelectPatch(text);
-							}
-							else
-							{
-								actions.TogglePatch(text);
-							}
-						}
-					}
-				}
-			}
+			if (data == null || data->MouseData.ButtonId != 1) return;
+			if (lastSnapshot is not { } current || idx >= current.PatchKeys.Count) return;
+			string key = current.PatchKeys[idx];
+			long now = Environment.TickCount64;
+			if (key == patchSoloKey && now - patchSoloTick < 300) return;
+			patchSoloTick = now;
+			patchSoloKey = key;
+			actions.SelectPatch(key);
 		};
 		// A direct MouseDown on the component owner creates a new blocking hit target
 		// ahead of its native checkbox collision node, so left clicks never become
@@ -854,9 +582,10 @@ internal sealed class MainWindow : ResponsiveAddon
 		int count = worlds ? snapshot.Worlds.Count : snapshot.HuntFilters.Count;
 		int pages = Math.Max(1, (count + filterItems.Length - 1) / filterItems.Length);
 		filterPage = Math.Clamp(filterPage, 0, pages - 1);
-		filterCaption!.IsVisible = closeFilter!.IsVisible = open;
-		previousPage!.IsVisible = open && filterPage > 0;
-		nextPage!.IsVisible = open && filterPage + 1 < pages;
+		if (filterCaption == null || closeFilter == null || previousPage == null || nextPage == null) return y;
+		filterCaption.IsVisible = closeFilter.IsVisible = open;
+		previousPage.IsVisible = open && filterPage > 0;
+		nextPage.IsVisible = open && filterPage + 1 < pages;
 		if (open)
 		{
 			SetT(filterCaption, $"{(worlds ? "服务器" : "怪名")}筛选 {filterPage + 1}/{pages}");
@@ -885,21 +614,10 @@ internal sealed class MainWindow : ResponsiveAddon
 			sortAsc = true;
 		}
 		sortActive = true;
-	}
-
-	private static float PatchNum(string? key)
-	{
-		float result;
-		return key switch
-		{
-			"ARR" => 2f,
-			"HW" => 3f,
-			"SB" => 4f,
-			"ShB" => 5f,
-			"EW" => 6f,
-			"DT" => 7f,
-			_ => float.TryParse(key, NumberStyles.Float, CultureInfo.InvariantCulture, out result) ? result : 0f,
-		};
+		if (lastSnapshot == null) return;
+		SortHunts(lastSnapshot.Hunts);
+		RefreshHeaders();
+		Reflow(lastSnapshot);
 	}
 
 	private void SortHunts(List<MainHuntRow> hunts)
@@ -924,31 +642,21 @@ internal sealed class MainWindow : ResponsiveAddon
 
 	private void RefreshHeaders()
 	{
-		for (int i = 0; i < 3; i++)
+		for (int i = 0; i < sortHeaders.Count; i++)
 		{
-			TextButtonNode textButtonNode = sortHeaders[i];
-			if (textButtonNode != null)
+			var button = sortHeaders[i];
+			bool active = sortActive && sortBy == (SortBy)i;
+			string arrow = !active ? "↕" : sortAsc ? "↑" : "↓";
+			string title = i == 2 && !showOpenRows ? "距进闸" : HeaderNames[i];
+			try
 			{
-				SortBy sortBy = (SortBy)i;
-				bool flag = sortActive && this.sortBy == sortBy;
-				string text;
-				if (flag)
-				{
-					text = (sortAsc ? "↑" : "↓");
-				}
-				else
-				{
-					text = "↕";
-				}
-				try
-				{
-					NativeButtonStyle.SortHeader(textButtonNode, (i == 2 && !showOpenRows ? "距进闸" : HeaderNames[i]) + " " + text, 22f, flag);
-				}
-				catch (Exception ex)
-				{
-					Log("[原生UI] 表头文本失败：" + ex.GetType().Name);
-					textButtonNode.IsVisible = false;
-				}
+				NativeButtonStyle.SortHeader(button, title + " " + arrow, 22, active);
+				button.IsVisible = true;
+			}
+			catch (Exception ex)
+			{
+				Log("[原生UI] 表头文本失败：" + ex.GetType().Name);
+				button.IsVisible = false;
 			}
 		}
 	}
@@ -958,23 +666,17 @@ internal sealed class MainWindow : ResponsiveAddon
 		hit.CollisionNode.AddEvent(AtkEventType.MouseDown, (AtkEventListener* _, AtkEventType _, int _, AtkEvent* evt, AtkEventData* data) =>
 		{
 			if (data == null || data->MouseData.ButtonId != 1) return;
-			ToggleDetails(idx);
+			if (idx < rows.Count && rows[idx].Hunt is { } hunt) ToggleDetails(hunt.Key);
 			if (evt != null) evt->SetEventIsHandled();
 		});
 	}
 
 	private void Select(int idx)
 	{
-		if (idx >= 0 && idx < rowKeys.Count)
-		{
-			string text = rowKeys[idx];
-			if (text.Length > 0)
-			{
-				selectedKey = text;
-				actions.SelectRow(text);
-				PaintSelection(idx);
-			}
-		}
+		if (idx >= rows.Count || rows[idx].Hunt is not { } hunt) return;
+		selectedKey = hunt.Key;
+		actions.SelectRow(selectedKey);
+		PaintSelection(idx);
 	}
 
 	private void PaintSelection(int slot)
@@ -989,20 +691,13 @@ internal sealed class MainWindow : ResponsiveAddon
 		if (selFrameLeft.Height != hit.Height) selFrameLeft.Height = hit.Height;
 	}
 
-	private void ToggleDetails(int idx)
+	private void ToggleDetails(string key)
 	{
-		if (idx >= 0 && idx < rowKeys.Count)
-		{
-			string text = rowKeys[idx];
-			if (text.Length != 0)
-			{
-				selectedKey = text;
-				actions.SelectRow(text);
-				expandedKey = (string.Equals(expandedKey, text, StringComparison.Ordinal) ? "" : text);
-				revealDetails = expandedKey.Length > 0;
-				actions.Expand(expandedKey);
-			}
-		}
+		selectedKey = key;
+		actions.SelectRow(key);
+		expandedKey = expandedKey == key ? "" : key;
+		revealDetails = expandedKey.Length > 0;
+		actions.Expand(expandedKey);
 	}
 
 	internal void ShowDetails(string key)
@@ -1138,7 +833,7 @@ internal sealed class MainWindow : ResponsiveAddon
 			try
 			{
 				string text = "";
-				string stackTrace = ex.StackTrace;
+				string? stackTrace = ex.StackTrace;
 				if (!string.IsNullOrEmpty(stackTrace))
 				{
 					int num = stackTrace.IndexOf('\n');
@@ -1163,129 +858,32 @@ internal sealed class MainWindow : ResponsiveAddon
 		}
 	}
 
+	private void SetSearchText(string value)
+	{
+		if (searchInput == null) return;
+		suppressSearch = true;
+		try { searchInput.String = value; }
+		finally { suppressSearch = false; }
+	}
+
 	private void ApplyInner(MainSnapshot s)
 	{
 		if (expandedKey != s.ExpandedKey) revealDetails = s.ExpandedKey.Length > 0;
 		expandedKey = s.ExpandedKey;
 		selectedKey = s.SelectedKey;
 		showOpenRows = s.OnlyOpen;
-		NativeButtonStyle.GhostButton(bConditions, "条件订阅", 26, false);
-		if (!searchInitialized)
-		{
-			searchInitialized = true;
-			suppressSearch = true;
-			searchInput.String = s.Search;
-			suppressSearch = false;
-		}
-		if (!syncedExpand)
-		{
-			syncedExpand = true;
-			actions.Expand(expandedKey);
-		}
+		if (lastSnapshot?.DcSelected != s.DcSelected) SetSearchText(s.Search);
 		try
 		{
-			NativeButtonStyle.ClearBadge(bClearSearch, 24f);
-			NativeButtonStyle.Apply(bDc, string.IsNullOrEmpty(s.DcNext) ? s.Dc : (s.Dc + "→" + s.DcNext), 130f, 26f, selected: false);
-			NativeButtonStyle.Apply(bRefresh, s.Fetching ? "…" : "刷新", 80f, 26f, selected: false);
-			NativeButtonStyle.Apply(bAuto, "前往", 96f, 26f, selected: false);
-			NativeButtonStyle.Apply(bStop, "停止", 80f, 26f, selected: false);
-			bOnlyOpen.Apply("开闸",s.OnlyOpen,110);
-			NativeButtonStyle.Apply(bWorldMenu, (menuOpen ? "▾ " : "▸ ") + s.WorldMenuLabel, 230f, 26f, menuOpen);
-			NativeButtonStyle.MiniAction(bWorldAll, "全服", 22f, on: false);
-			NativeButtonStyle.MiniAction(bWorldClear, "清空", 22f, on: false);
-			NativeButtonStyle.MiniAction(bWorldCurrent, "本服", 22f, on: false);
-			NativeButtonStyle.FitText(counts, s.Counts.Replace(" ", ""), 220f);
-			NativeButtonStyle.HintTag(hintTag, "右键详情", 100f, 18f);
-			NativeButtonStyle.GhostButton(bSettings, "设置", 24f, false);
-			if (bHistory != null)
-			{
-				NativeButtonStyle.GhostButton(bHistory, "历史", 24f, hover: false);
-			}
-			NativeButtonStyle.FitText(status, s.Status, 576f);
+			if (bRefresh != null) NativeButtonStyle.Apply(bRefresh, s.Fetching ? "…" : "刷新", 80, 26, false);
+			bOnlyOpen?.Apply("开闸", s.OnlyOpen, 110);
+			if (bWorldMenu != null) NativeButtonStyle.Apply(bWorldMenu, (menuOpen ? "▾ " : "▸ ") + s.WorldMenuLabel, 230, 26, menuOpen);
+			SetT(counts, s.Counts.Replace(" ", ""));
+			SetT(status, s.Status);
 		}
 		catch (Exception ex)
 		{
 			Log("[原生UI] 工具栏文本刷新失败（其余照常）：" + ex.GetType().Name);
-		}
-		if (s.Dcs.Count > 0 && !dcBuilt)
-		{
-			dcBuilt = true;
-			dcNames.Clear();
-			for (int i = 0; i < s.Dcs.Count && i < 8; i++)
-			{
-				dcNames.Add(s.Dcs[i]);
-			}
-		}
-		for (int j = 0; j < 8; j++)
-		{
-			NativeRadioOption textButtonNode = dcButtons[j];
-			if (textButtonNode != null && (textButtonNode.IsVisible = j < dcNames.Count))
-			{
-				string text = dcNames[j];
-				bool flag2 = string.Equals(text, s.DcSelected, StringComparison.Ordinal);
-				try
-				{
-					textButtonNode.Apply(text,flag2,120);
-				}
-				catch (Exception ex2)
-				{
-					Log("[原生UI] 大区按钮文本失败：" + ex2.GetType().Name);
-					textButtonNode.IsVisible = false;
-				}
-			}
-		}
-		if (s.PatchKeys.Count > 0)
-		{
-			patchKeys.Clear();
-			patchLabels.Clear();
-			for (int k = 0; k < s.PatchKeys.Count && k < 7; k++)
-			{
-				patchKeys.Add(s.PatchKeys[k]);
-				patchLabels.Add((k < s.PatchLabels.Count) ? s.PatchLabels[k] : s.PatchKeys[k]);
-				patchKeysArr[k] = s.PatchKeys[k];
-			}
-			for (int l = 0; l < 7; l++)
-			{
-				NativeCheckOption textButtonNode2 = patchButtons[l];
-				if (textButtonNode2 != null && (textButtonNode2.IsVisible = l < patchLabels.Count))
-				{
-					bool flag4 = l < s.PatchOn.Count && s.PatchOn[l];
-					try
-					{
-						textButtonNode2.Apply(patchLabels[l],flag4,90);
-					}
-					catch (Exception ex3)
-					{
-						Log("[原生UI] 版本按钮文本失败：" + ex3.GetType().Name);
-						textButtonNode2.IsVisible = false;
-					}
-				}
-			}
-		}
-		for (int m = 0; m < 16; m++)
-		{
-			string text2 = ((m < s.Worlds.Count) ? s.Worlds[m] : "");
-			worldNames[m] = text2;
-			bool flag5 = m < s.WorldOn.Count && s.WorldOn[m];
-			string text3;
-			if (s.CurrentWorld.Length > 0 && string.Equals(text2, s.CurrentWorld, StringComparison.OrdinalIgnoreCase))
-			{
-				text3 = "◎";
-			}
-			else
-			{
-				text3 = (flag5 ? "●" : "○");
-			}
-			NativeCheckOption textButtonNode3 = worldMenuItems[m];
-			try
-			{
-				textButtonNode3.Apply(text2,flag5,140,textColor:ServerColors.ForWorld(text2));
-			}
-			catch (Exception ex4)
-			{
-				Log("[原生UI] 服务器按钮文本失败：" + ex4.GetType().Name);
-				textButtonNode3.IsVisible = false;
-			}
 		}
 		EnsureSelFrame();
 		SortHunts(s.Hunts);
@@ -1293,7 +891,8 @@ internal sealed class MainWindow : ResponsiveAddon
 		int count = s.Hunts.Count;
 		try
 		{
-			NativeButtonStyle.FitText(listTitle, s.Ready ? (count == 0 ? (s.OnlyOpen ? "暂无已开闸 S 怪" : "暂无未开闸 S 怪") : $"{(s.OnlyOpen ? "已开闸" : "未开闸")} S 怪 {count}") : "数据未加载", 520f);
+			string kind = s.OnlyOpen ? "已开闸" : "未开闸";
+			SetT(listTitle, !s.Ready ? "数据未加载" : count == 0 ? $"暂无{kind} S 怪" : $"{kind} S 怪 {count}");
 		}
 		catch (Exception ex5)
 		{
@@ -1303,14 +902,14 @@ internal sealed class MainWindow : ResponsiveAddon
 		{
 			BuildDetail();
 		}
-		MainHuntRow expanded = ((expandedKey.Length > 0) ? s.Hunts.Find((MainHuntRow x) => string.Equals(x.Key, expandedKey, StringComparison.Ordinal)) : null);
-		bool flag7 = expanded is { Expanded: true } && detailOk;
+		var expanded = expandedKey.Length > 0 ? s.Hunts.Find(row => row.Key == expandedKey && row.Expanded) : null;
+		bool showDetail = expanded != null && detailOk;
 		if (bHidden != null) NativeButtonStyle.Apply(bHidden, s.HiddenCount > 0 ? $"已隐藏 {s.HiddenCount}" : "已隐藏", 100, 26, false);
 		try
 		{
 			if (detailLabel != null)
 			{
-				detailLabel.IsVisible = flag7;
+				detailLabel.IsVisible = showDetail;
 				detailLabel.String = expanded?.PointsHint is { Length: > 0 } hint ? "目的地与操作 · " + hint : "目的地与操作";
 			}
 			if (detailCond != null)
@@ -1320,7 +919,7 @@ internal sealed class MainWindow : ResponsiveAddon
 			if (detailTime != null) detailTime.IsVisible = false;
 			if (detailRange != null) detailRange.IsVisible = false;
 			int buttonIndex = 0;
-			if (flag7 && expanded != null)
+			if (showDetail && expanded != null)
 			{
 				if (expanded.Points.Any(point => point.Aetheryte))
 					SetDetailButton(buttonIndex++, "大水晶", AetIdle, AetHover, () => actions.FlagAetheryte(expanded.Map, expanded.Cn));
@@ -1335,10 +934,10 @@ internal sealed class MainWindow : ResponsiveAddon
 				foreach (var point in expanded.Points)
 				{
 					if (!point.Aetheryte && !point.Special)
-						SetDetailButton(buttonIndex++, $"({point.X:0.0}, {point.Y:0.0})", CoordIdle, CoordHover,
+						SetDetailButton(buttonIndex++, point.Label, CoordIdle, CoordHover,
 							() => actions.FlagPoint(expanded.En, expanded.World, point.Instance, point.X, point.Y));
 				}
-				HuntConditionHelper.HuntCondition condition = HuntConditionHelper.GetCondition(expanded.En);
+				var condition = HuntConditionHelper.GetCondition(expanded.En);
 				var definition = ConditionCatalog.Find(expanded.En);
 				if (detailTime != null)
 				{
@@ -1357,22 +956,11 @@ internal sealed class MainWindow : ResponsiveAddon
 					detailCond.String = definition.Method;
 					detailCond.TextColor = CondNeutral;
 				}
-				if ((object)condition != null && detailCond != null)
+				if (condition != null && detailCond != null)
 				{
 					detailCond.IsVisible = true;
 					detailCond.String = condition.Text;
-					TextNode? textNode = detailCond;
-					bool? met = condition.Met;
-					Vector4 textColor;
-					if (met.HasValue)
-					{
-						textColor = ((met != true) ? CondBad : CondOk);
-					}
-					else
-					{
-						textColor = CondNeutral;
-					}
-					textNode.TextColor = textColor;
+					detailCond.TextColor = condition.Met switch { true => CondOk, false => CondBad, null => CondNeutral };
 				}
 			}
 			for (int index = buttonIndex; index < detailBtns.Count; index++)
@@ -1389,199 +977,226 @@ internal sealed class MainWindow : ResponsiveAddon
 		Reflow(s);
 	}
 
-	private static string TrimWorld(string? w)
+	private void ApplyFilters(MainSnapshot s)
 	{
-		if (!string.IsNullOrEmpty(w))
+		for (int i = 0; i < dcButtons.Length; i++)
 		{
-			if (w.Length > 5)
-			{
-				return w.Substring(0, 5);
-			}
-			return w;
+			var button = dcButtons[i];
+			button.IsVisible = i < s.Dcs.Count;
+			if (!button.IsVisible) continue;
+			try { button.Apply(s.Dcs[i], s.Dcs[i] == s.DcSelected, 120); }
+			catch (Exception ex) { button.IsVisible = false; Log("[原生UI] 大区按钮文本失败：" + ex.GetType().Name); }
 		}
-		return "";
+		for (int i = 0; i < patchButtons.Length; i++)
+		{
+			var button = patchButtons[i];
+			button.IsVisible = i < s.PatchKeys.Count;
+			if (!button.IsVisible) continue;
+			string label = i < s.PatchLabels.Count ? s.PatchLabels[i] : s.PatchKeys[i];
+			try { button.Apply(label, i < s.PatchOn.Count && s.PatchOn[i], 90); }
+			catch (Exception ex) { button.IsVisible = false; Log("[原生UI] 版本按钮文本失败：" + ex.GetType().Name); }
+		}
+		for (int i = 0; i < worldMenuItems.Length; i++)
+		{
+			var button = worldMenuItems[i];
+			button.IsVisible = menuOpen && i < s.Worlds.Count;
+			if (!button.IsVisible) continue;
+			try { button.Apply(s.Worlds[i], i < s.WorldOn.Count && s.WorldOn[i], 140, textColor: ServerColors.ForWorld(s.Worlds[i])); }
+			catch (Exception ex) { button.IsVisible = false; Log("[原生UI] 服务器按钮文本失败：" + ex.GetType().Name); }
+		}
 	}
 
-	private static Vector4 IconColor(string st)
+	private float LayoutToolbar(MainSnapshot s, float width)
 	{
-		return st switch
+		if (fixedRoot == null || searchInput == null || bManualHint == null || bWorldAll == null ||
+			bWorldClear == null || bWorldCurrent == null || counts == null || listTitle == null || hintTag == null) return 0;
+		fixedRoot.Position = Vector2.Zero;
+		float searchWidth = MathF.Floor(Math.Clamp(width * .28f, 90, 180));
+		if (searchInput.Width != searchWidth) searchInput.Width = searchWidth;
+		float y = Flow(width, 0, searchInput, bClearSearch, bRefresh);
+		y = Flow(width, y, bConditions, bHistory, bSettings, bHidden, bWatch, bSpawnAssist, bLegacy);
+		bManualHint.IsVisible = s.NeedsManualRefresh;
+		if (s.NeedsManualRefresh)
 		{
-			"open" => new Vector4(0.38f, 0.95f, 0.55f, 1f),
-			"cd" => new Vector4(0.3f, 0.75f, 1f, 1f),
-			"over" => new Vector4(0.52f, 0.56f, 0.62f, 1f),
-			_ => new Vector4(0.42f, 0.45f, 0.5f, 1f),
-		};
+			bManualHint.String = s.Fetching ? "公开熊站 · 手动加载中…" : "公开熊站 · 点击“刷新”手动加载";
+			bManualHint.Fit(width, 11, true);
+			y = Flow(width, y, bManualHint);
+		}
+		ApplyFilters(s);
+		y = Flow(width, y, dcButtons);
+		y = Flow(width, y, patchButtons);
+		y = Flow(width, y, bAuto, bStop);
+		y = Flow(width, y, bOnlyOpen, bWorldMenu);
+		bWorldAll.IsVisible = bWorldClear.IsVisible = bWorldCurrent.IsVisible = menuOpen;
+		if (menuOpen) y = Flow(width, y, bWorldAll, bWorldClear, bWorldCurrent);
+		counts.Fit(width, 11);
+		y = Flow(width, y, counts);
+		if (menuOpen) y = Flow(width, y, worldMenuItems);
+		listTitle.Fit(MathF.Max(120, width - hintTag.Width - 6), 12);
+		y = Flow(width, y, listTitle, hintTag);
+		sortHeaders[0].Position = new Vector2(columns.WorldX, y);
+		sortHeaders[1].Position = new Vector2(columns.NameX, y);
+		sortHeaders[2].Position = new Vector2(columns.ProgressX, y);
+		y = LayoutHeaderFilter(s, width, y + 30);
+		fixedRoot.Size = new Vector2(width, y);
+		return y;
 	}
 
-	private static string StateCn(string st)
+	private float LayoutDetails(MainHuntRow hunt, float width, float y)
 	{
-		return st switch
+		string tooltip = (ConditionCatalog.Find(hunt.En)?.Method ?? "") + "\n" + hunt.ConditionRange;
+		foreach (var text in new[] { detailCond, detailTime, detailRange, detailLabel })
 		{
-			"open" => "开闸",
-			"cd" => "冷却",
-			"over" => "过窗",
-			_ => "无记录",
-		};
+			if (text == null || !text.IsVisible) continue;
+			text.Fit(width - 32, text == detailRange ? 11u : 12u, true);
+			if (text != detailLabel) text.TextTooltip = tooltip;
+			text.Position = new Vector2(20, y);
+			y += text.Height + 6;
+		}
+		float x = 20, lineHeight = 0;
+		foreach (var button in detailBtns)
+		{
+			if (!button.IsVisible) continue;
+			if (x + button.Width > width && x > 20)
+			{
+				x = 20;
+				y += lineHeight + 4;
+				lineHeight = 0;
+			}
+			button.Position = new Vector2(x, y);
+			x += button.Width + 8;
+			lineHeight = MathF.Max(lineHeight, button.Height);
+		}
+		return y + lineHeight + 8;
 	}
 
 	private void Reflow(MainSnapshot s)
-    {
-        if (scroll == null || content == null || fixedRoot == null) return;
-        float w = BodyWidth - 12, y = 0;
-        float? detailTop = null;
-        float detailBottom = 0;
-        fixedRoot.Position = Vector2.Zero;
-        float searchWidth=MathF.Floor(Math.Clamp(w*.28f,90,180));
-        if(MathF.Abs(searchInput.Width-searchWidth)>.1f)searchInput.Width=searchWidth;
-        bDc.IsVisible = false;
-        y = Flow(w, y, searchInput, bClearSearch, bRefresh);
-        y = Flow(w, y, bConditions, bHistory, bSettings, bHidden, bWatch, bSpawnAssist, bLegacy);
-        bManualHint.IsVisible = s.NeedsManualRefresh;
-        if (s.NeedsManualRefresh) { bManualHint.String = s.Fetching ? "公开熊站 · 手动加载中…" : "公开熊站 · 点击“刷新”手动加载"; bManualHint.Fit(w, 11, true); y = Flow(w, y, bManualHint); }
-        y = Flow(w, y, dcButtons);
-        y = Flow(w, y, patchButtons);
-        bWorldAll.IsVisible = bWorldClear.IsVisible = bWorldCurrent.IsVisible = menuOpen;
-        y = Flow(w, y, bAuto, bStop);
-        y = Flow(w, y, bOnlyOpen, bWorldMenu);
-        if(menuOpen)y=Flow(w,y,bWorldAll,bWorldClear,bWorldCurrent);
-        counts.IsVisible = true; counts.Fit(w, 11); y = Flow(w, y, counts);
-        for (int i = 0; i < worldMenuItems.Length; i++) worldMenuItems[i].IsVisible = menuOpen && i < s.Worlds.Count;
-        if (menuOpen) y = Flow(w, y, worldMenuItems.Cast<NodeBase?>().ToArray());
-        listTitle.Fit(MathF.Max(120, w - 100), 12); y = Flow(w, y, listTitle, hintTag);
-        var columns = NativeWindowLayout.MainColumns(w, s.Hunts.Exists(hunt => hunt.ConditionWindowLabel.Length != 0));
-        float worldX = columns.WorldX, nameX = columns.NameX, barX = columns.ProgressX, barW = columns.ProgressWidth;
-        sortHeaders[0].Position = new Vector2(worldX, y);
-        sortHeaders[1].Position = new Vector2(nameX, y);
-        sortHeaders[2].Position = new Vector2(barX, y);
-        y += 30;
-        y = LayoutHeaderFilter(s, w, y);
-        fixedRoot.Size = new Vector2(w, y);
-        float visibleStart = scroll.ScrollBarNode.ScrollPosition;
-        float visibleEnd = visibleStart + BodyHeight;
-        lastLayoutScroll = visibleStart;
-        lastLayoutSize = Size;
-        int slot = 0;
-        int selectedSlot = -1;
-        foreach (var hunt in s.Hunts)
-        {
-            bool hasTime = hunt.ConditionWindowLabel.Length != 0;
-            float nameRoom = columns.NameWidth - (hunt.Triggered ? 44 : 0);
-            float nameWidth = hasTime ? NativeButtonStyle.Measure(hunt.RowLabel) + 4 : 0;
-            float timeWidth = CountdownWidth + Math.Max(0, hunt.ConditionWindowLabel.Length - CountdownWidthSample.Length) * 8;
-            bool secondLine = hasTime && nameWidth + 5 + timeWidth > nameRoom;
-            float rowHeight = secondLine ? RowH + 21 : RowH;
-            bool inViewport = y + rowHeight >= visibleStart - 56 && y <= visibleEnd + 56;
-            if (inViewport)
-            {
-                EnsureRows(slot + 1);
-                var row = rows[slot];
-                bool? countdownActive = hasTime ? hunt.ConditionWindowActive : null;
-                if (rowKeys[slot] != hunt.Key || row.CountdownActive != countdownActive)
-                {
-                    string hint = countdownActive switch { true => "\n距条件结束", false => "\n距条件开始", null => "" };
-                    row.Hit.CollisionNode.TextTooltip = $"{hunt.World} · {hunt.RowLabel}（右键详情）{hint}";
-                }
-                rowKeys[slot++] = hunt.Key;
-                row.Hit.IsVisible = row.World.IsVisible = row.Name.IsVisible = row.Tail.IsVisible = true;
-                row.Hit.BackgroundNode.IsVisible = false;
-                SetT(row.World, TrimWorld(hunt.World));
-                row.World.TextColor = ServerColors.ForWorld(hunt.World);
-                SetT(row.Name, hunt.RowLabel);
-                SetT(row.Tail, hunt.State == "cd" ? hunt.Clock : hunt.Pct);
-                bool open = hunt.State == "open";
-                if (row.Hit.Width != MathF.Floor(w) || row.Hit.Height != rowHeight) row.Hit.Size = new Vector2(w, rowHeight);
-                row.Hit.Position = new Vector2(0, y);
-                row.World.Position = new Vector2(worldX,y+4); row.World.Fit(columns.WorldWidth,13);
-                row.Name.Position = new Vector2(nameX,y+4);
-                row.Name.Fit(hasTime && !secondLine ? nameWidth : nameRoom,13);
-                if (row.ConditionTime.IsVisible != hasTime) row.ConditionTime.IsVisible = hasTime;
-                if (hasTime)
-                {
-                    float timeX = secondLine ? nameX : nameX + nameWidth + 5;
-                    if (secondLine && timeWidth > w - timeX - 8) timeX = worldX;
-                    var position = new Vector2(MathF.Floor(timeX), MathF.Floor(y + (secondLine ? 25 : 5)));
-                    if (row.ConditionTime.Position != position) row.ConditionTime.Position = position;
-                    float width = MathF.Floor(timeWidth);
-                    if (row.ConditionTime.Width != width) row.ConditionTime.Width = width;
-                    if (row.CountdownLabel != hunt.ConditionWindowLabel)
-                    {
-                        SetT(row.ConditionTime, hunt.ConditionWindowLabel);
-                        row.CountdownLabel = hunt.ConditionWindowLabel;
-                    }
-                    if (row.CountdownActive != countdownActive)
-                        row.ConditionTime.TextColor = NativeTheme.MainCountdownColor(hunt.ConditionWindowActive);
-                }
-                row.CountdownActive = countdownActive;
-                row.Badge.Position = new Vector2(barX-44,y+4); row.Badge.IsVisible = hunt.Triggered;
-                row.Bar.IsVisible = open;
-                if (open)
-                {
-                    if (row.Bar.Width != MathF.Floor(barW) || row.Bar.Height != 12) row.Bar.Size = new Vector2(barW, 12);
-                    row.Bar.Progress=Math.Clamp((float)hunt.PctValue/100f,0,1);
-                    row.Bar.Position=new Vector2(barX,y+8);
-                }
-                row.Tail.Position = new Vector2(open ? barX+barW+6 : barX,y+4);
-                row.Tail.AlignmentType = open ? AlignmentType.Right : AlignmentType.Left;
-                row.Tail.Fit(open ? 36 : barW+42,12);
-                row.Tail.IsVisible = true;
-                if (hunt.Key == selectedKey) selectedSlot = slot - 1;
-            }
-            y += rowHeight;
-            if (hunt.Key != expandedKey || !hunt.Expanded) continue;
-            detailTop = y - rowHeight;
-            string tooltip = (ConditionCatalog.Find(hunt.En)?.Method ?? "") + "\n" + hunt.ConditionRange;
-            foreach (var text in new[] {detailCond, detailTime, detailRange})
-            {
-                if (text == null || !text.IsVisible) continue;
-                text.Fit(w-32,text==detailRange?11u:12u,true);
-                text.TextTooltip=tooltip;
-                text.Position=new Vector2(20,y); y+=text.Height+6;
-            }
-            if (detailLabel != null && detailLabel.IsVisible) { detailLabel.Fit(w-32,12,true); detailLabel.Position=new Vector2(20,y); y+=detailLabel.Height+6; }
-            float dx=20, lineH=0;
-            foreach(var button in detailBtns)
-            {
-                if(!button.IsVisible) continue;
-                if(dx+button.Width>w && dx>20) {dx=20;y+=lineH+4;lineH=0;}
-                button.Position=new Vector2(dx,y); dx+=button.Width+8; lineH=MathF.Max(lineH,button.Height);
-            }
-            y+=lineH+8;
-            detailBottom = y;
-        }
-        for (int i = slot; i < rows.Count; i++)
-        {
-            if (rowKeys[i].Length == 0) continue;
-            rowKeys[i] = "";
-            var row = rows[i];
-            row.Hit.IsVisible = row.World.IsVisible = row.Name.IsVisible = row.ConditionTime.IsVisible =
-                row.Bar.IsVisible = row.Tail.IsVisible = row.Badge.IsVisible = false;
-        }
-        PaintSelection(selectedSlot);
-        status.Fit(w,11,true); status.Position=new Vector2(0,y); y+=status.Height+8;
-        scroll.Position = ContentStartPosition;
-        var viewport = new Vector2(MathF.Floor(BodyWidth), MathF.Floor(BodyHeight));
-        float contentHeight = MathF.Ceiling(MathF.Max(y, viewport.Y));
-        bool viewportChanged = scroll.Size != viewport;
-        bool heightChanged = content.Height != contentHeight;
-        if (heightChanged) content.Height = contentHeight;
-        if (viewportChanged) scroll.Size = viewport;
-        else if (heightChanged) scroll.ScrollBarNode.UpdateScrollParams();
-        if (revealDetails && detailTop is { } top)
-        {
-            float position = scroll.ScrollBarNode.ScrollPosition;
-            if (top < position || detailBottom > position + BodyHeight)
-                scroll.ScrollBarNode.ScrollPosition = Math.Clamp(Math.Min(top, detailBottom - BodyHeight + 8), 0, scroll.ScrollBarNode.ScrollMaxPosition);
-            revealDetails = false;
-        }
-        if(trackNode!=null) trackNode.IsVisible=false;
-    }
+	{
+		if (scroll == null || content == null || fixedRoot == null || status == null) return;
+		float width = BodyWidth - 12;
+		columns = NativeWindowLayout.MainColumns(width, s.Hunts.Exists(hunt => hunt.ConditionWindowLabel.Length != 0));
+		float y = LayoutToolbar(s, width);
+		float? detailTop = null;
+		float detailBottom = 0;
+		rowLayouts.Clear();
+		foreach (var hunt in s.Hunts)
+		{
+			int digits = hunt.ConditionWindowLabel.Length;
+			float nameWidth = digits == 0 ? 0 : NativeButtonStyle.Measure(hunt.Cn) + 4;
+			float timeWidth = digits == 0 ? 0 : CountdownWidth + Math.Max(0, digits - CountdownWidthSample.Length) * 8;
+			var row = columns.PlaceRow(y, nameWidth, timeWidth, hunt.Triggered);
+			rowLayouts.Add(row);
+			y = row.Bottom;
+			if (!hunt.Expanded) continue;
+			detailTop = row.Top;
+			detailBottom = y = LayoutDetails(hunt, width, y);
+		}
+		status.Fit(width, 11, true);
+		status.Position = new Vector2(0, y);
+		y += status.Height + 8;
+
+		// Both a shorter result set and resizing can clamp the scroll position.
+		// Bind rows only after the toolkit has applied that clamp and any jump to details.
+		UpdateScroll(scroll, y);
+		if (revealDetails && detailTop is { } top && expandedKey == s.ExpandedKey)
+		{
+			float position = scroll.ScrollBarNode.ScrollPosition;
+			if (top < position || detailBottom > position + BodyHeight)
+				scroll.ScrollBarNode.ScrollPosition = Math.Clamp(Math.Min(top, detailBottom - BodyHeight + 8), 0, scroll.ScrollBarNode.ScrollMaxPosition);
+			revealDetails = false;
+		}
+		lastLayoutSize = Size;
+		BindVisibleRows(s, scroll.ScrollBarNode.ScrollPosition, layoutChanged: true);
+	}
+
+	private void BindVisibleRows(MainSnapshot snapshot, float position, bool layoutChanged)
+	{
+		var (first, end) = NativeWindowLayout.VisibleRows(rowLayouts, position, BodyHeight);
+		EnsureRows(end - first);
+		int selectedSlot = -1;
+		for (int index = first; index < end; index++)
+		{
+			// A ring keeps a row's native hit target stable when its neighbours scroll away.
+			int slot = index % rows.Count;
+			var row = rows[slot];
+			var hunt = snapshot.Hunts[index];
+			if (layoutChanged || row.BoundIndex != index || row.Hunt != hunt)
+			{
+				BindRow(row, hunt, rowLayouts[index]);
+				row.BoundIndex = index;
+				row.Hunt = hunt;
+			}
+			if (hunt.Key == selectedKey) selectedSlot = slot;
+		}
+		foreach (var row in rows)
+			if (row.Hunt != null && (row.BoundIndex < first || row.BoundIndex >= end)) row.Hide();
+		PaintSelection(selectedSlot);
+		lastLayoutScroll = position;
+	}
+
+	private void BindRow(RowNodes row, MainHuntRow hunt, NativeWindowLayout.MainRow layout)
+	{
+		var previous = row.Hunt;
+		bool hasTime = layout.TimeWidth > 0;
+		bool phaseChanged = previous == null || (previous.ConditionWindowLabel.Length != 0) != hasTime
+			|| previous.ConditionWindowActive != hunt.ConditionWindowActive;
+		if (previous?.Key != hunt.Key || previous.Cn != hunt.Cn || phaseChanged)
+		{
+			string hint = !hasTime ? "" : hunt.ConditionWindowActive ? "\n距条件结束" : "\n距条件开始";
+			row.Hit.CollisionNode.TextTooltip = $"{hunt.World} · {hunt.Cn}（右键详情）{hint}";
+		}
+		if (previous == null)
+		{
+			row.Hit.IsVisible = row.World.IsVisible = row.Name.IsVisible = row.Tail.IsVisible = true;
+			row.Hit.BackgroundNode.IsVisible = false;
+		}
+		if (previous?.World != hunt.World)
+		{
+			SetT(row.World, hunt.World);
+			row.World.TextColor = ServerColors.ForWorld(hunt.World);
+		}
+		if (previous?.Cn != hunt.Cn) SetT(row.Name, hunt.Cn);
+		float y = layout.Top;
+		var size = new Vector2(MathF.Floor(BodyWidth - 12), layout.Height);
+		if (row.Hit.Size != size) row.Hit.Size = size;
+		row.Hit.Position = new Vector2(0, y);
+		row.World.Position = new Vector2(columns.WorldX, y + 4);
+		row.World.Fit(columns.WorldWidth);
+		row.Name.Position = new Vector2(columns.NameX, y + 4);
+		row.Name.Fit(layout.NameWidth);
+		if (row.ConditionTime.IsVisible != hasTime) row.ConditionTime.IsVisible = hasTime;
+		if (hasTime)
+		{
+			row.ConditionTime.Position = new Vector2(MathF.Floor(layout.TimeX), y + (layout.ClockBelow ? 25 : 5));
+			if (row.ConditionTime.Width != layout.TimeWidth) row.ConditionTime.Width = layout.TimeWidth;
+			if (previous?.ConditionWindowLabel != hunt.ConditionWindowLabel) SetT(row.ConditionTime, hunt.ConditionWindowLabel);
+			if (phaseChanged) row.ConditionTime.TextColor = NativeTheme.MainCountdownColor(hunt.ConditionWindowActive);
+		}
+		float barX = columns.ProgressX, barWidth = columns.ProgressWidth;
+		row.Badge.Position = new Vector2(barX - NativeWindowLayout.BadgeSpace, y + 4);
+		row.Badge.IsVisible = hunt.Triggered;
+		bool open = hunt.State == "open";
+		row.Bar.IsVisible = open;
+		if (open)
+		{
+			if (row.Bar.Width != MathF.Floor(barWidth) || row.Bar.Height != 12) row.Bar.Size = new Vector2(barWidth, 12);
+			// KamiToolKit resets the fill to the entire width whenever the bar is resized.
+			row.Bar.Progress = Math.Clamp((float)hunt.PctValue / 100f, 0, 1);
+			row.Bar.Position = new Vector2(barX, y + 8);
+		}
+		SetT(row.Tail, hunt.State == "cd" ? hunt.Clock : hunt.Pct);
+		row.Tail.Position = new Vector2(open ? barX + barWidth + 6 : barX, y + 4);
+		row.Tail.AlignmentType = open ? AlignmentType.Right : AlignmentType.Left;
+		row.Tail.Fit(open ? 36 : barWidth + 42, 12);
+	}
 
 	protected unsafe override void OnUpdate(AtkUnitBase* addon)
 	{
 		base.OnUpdate(addon);
-		if (lastSnapshot is { } snapshot && scroll is { } list &&
-		    (lastLayoutScroll != list.ScrollBarNode.ScrollPosition || lastLayoutSize != Size))
-			Reflow(snapshot);
+		if (lastSnapshot is not { } snapshot || scroll is not { } list) return;
+		if (lastLayoutSize != Size) Reflow(snapshot);
+		else if (lastLayoutScroll != list.ScrollBarNode.ScrollPosition)
+			BindVisibleRows(snapshot, list.ScrollBarNode.ScrollPosition, layoutChanged: false);
 	}
 
 	protected unsafe override void OnHide(AtkUnitBase* addon)

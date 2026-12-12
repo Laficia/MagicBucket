@@ -23,15 +23,22 @@ internal sealed class SpawnRelayClient : IDisposable
     }
 
     private sealed class RelayRefusal(string reason) : Exception(reason);
+    private sealed class QueuedSend(string payload, RelayScope? scope)
+    {
+        internal readonly string Payload = payload;
+        internal readonly RelayScope? Scope = scope;
+    }
+
     private static readonly Uri Service = new("wss://nuko.me/ws");
-    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly Uri endpoint;
     private readonly object gate = new();
     private readonly Queue<RelayInbound> incoming = new();
-    private ChannelWriter<string>? outgoing;
+    private readonly HashSet<QueuedSend> pending = [];
+    private readonly Dictionary<RelayScope, (long Start, long Last)> ownStarts = [];
+    private ChannelWriter<QueuedSend>? outgoing;
     private Session? session;
     private long lastQuery = long.MinValue / 2, lastAttempt = long.MinValue / 2;
-    private long nextConnectAt;
+    private long nextConnectAt, connectionId;
     private volatile string status = "联机已关闭";
     private bool disposed;
     private bool originalHelperLoaded;
@@ -42,16 +49,19 @@ internal sealed class SpawnRelayClient : IDisposable
             throw new ArgumentException("测试仅允许本机回环地址", nameof(localTestEndpoint));
 
     internal string Status => status;
-    internal bool IsConnected { get { lock (gate) return outgoing != null; } }
+    // A redraw or a zone transition can span an entire disconnect and reconnect.
+    internal long ConnectionId { get { lock (gate) return outgoing != null ? connectionId : 0; } }
+    internal bool IsConnected => ConnectionId != 0;
     internal bool OriginalHelperLoaded { get { lock (gate) return originalHelperLoaded; } }
 
-    internal void SetOriginalHelperLoaded(bool loaded)
+    internal bool SetOriginalHelperLoaded(bool loaded)
     {
         lock (gate)
         {
-            if (disposed || originalHelperLoaded == loaded) return;
+            if (disposed || originalHelperLoaded == loaded) return false;
             originalHelperLoaded = loaded;
             if (loaded) StopLocked();
+            return true;
         }
     }
 
@@ -80,9 +90,24 @@ internal sealed class SpawnRelayClient : IDisposable
             else previous.Lifetime.Cancel();
         }
         session = null;
-        outgoing = null;
-        incoming.Clear();
+        ClearConnectionLocked();
         status = "联机已关闭";
+    }
+
+    private void ClearConnectionLocked()
+    {
+        outgoing = null;
+        pending.Clear();
+        incoming.Clear();
+        ownStarts.Clear();
+    }
+
+    private bool EnqueueLocked(string payload, RelayScope? scope = null)
+    {
+        var send = new QueuedSend(payload, scope);
+        if (outgoing?.TryWrite(send) != true) return false;
+        pending.Add(send);
+        return true;
     }
 
     internal bool TryQuery(string[] serverNames)
@@ -92,20 +117,25 @@ internal sealed class SpawnRelayClient : IDisposable
             long now = Environment.TickCount64;
             if (outgoing == null || now - lastQuery < 30_000 || serverNames.Length is 0 or > 32 ||
                 serverNames.Any(name => string.IsNullOrWhiteSpace(name) || name.Length > 32 || name.Any(char.IsControl))) return false;
-            if (!outgoing.TryWrite(SpawnRelayProtocol.GetTrackerList(serverNames))) return false;
+            if (!EnqueueLocked(SpawnRelayProtocol.GetTrackerList(serverNames))) return false;
             lastQuery = now;
             return true;
         }
     }
 
-    internal bool TryCount(uint world, uint territory, uint instance, uint subject, bool isItem, long startTime)
+    internal bool TryCount(uint world, uint territory, uint instance, uint subject, bool isItem, long observedAt)
     {
         lock (gate)
         {
             var scope = new RelayScope(world, territory, instance);
-            if (outgoing == null || !scope.Valid || startTime is <= 0 or > 253402300799 ||
+            if (outgoing == null || !scope.Valid || observedAt is <= 0 or > 253402300799 ||
                 !SpawnRelayProtocol.SupportsCounter(territory, subject, isItem)) return false;
-            return outgoing.TryWrite(SpawnRelayProtocol.AddData(scope, subject, isItem, startTime));
+            foreach (var (key, own) in ownStarts)
+                if (observedAt - own.Last >= SpawnRelayProtocol.IdleSeconds) ownStarts.Remove(key);
+            long start = ownStarts.TryGetValue(scope, out var previous) ? previous.Start : observedAt;
+            if (!EnqueueLocked(SpawnRelayProtocol.AddData(scope, subject, isItem, start), scope)) return false;
+            ownStarts[scope] = (start, observedAt);
+            return true;
         }
     }
 
@@ -116,8 +146,9 @@ internal sealed class SpawnRelayClient : IDisposable
             long now = Environment.TickCount64;
             var scope = new RelayScope(world, territory, instance);
             if (outgoing == null || !scope.Valid || !SpawnRelayProtocol.SupportsAttempt(territory) ||
-                now - lastAttempt < 30_000) return false;
-            if (!outgoing.TryWrite(SpawnRelayProtocol.Attempt(scope, failed))) return false;
+                now - lastAttempt < 30_000 ||
+                incoming.Any(update => update.Scope == scope && update.Type is "ggnore" or "Attempt")) return false;
+            if (!EnqueueLocked(SpawnRelayProtocol.Attempt(scope, failed), scope)) return false;
             lastAttempt = now;
             return true;
         }
@@ -172,10 +203,11 @@ internal sealed class SpawnRelayClient : IDisposable
                         await socket.ConnectAsync(endpoint, transport, deadline.Token).ConfigureAwait(false);
                     }
                     connectedAt = Environment.TickCount64;
-                    var channel = Channel.CreateBounded<string>(new BoundedChannelOptions(24) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+                    var channel = Channel.CreateBounded<QueuedSend>(new BoundedChannelOptions(24) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
                     lock (gate)
                     {
                         if (session != active) return;
+                        connectionId++;
                         outgoing = channel.Writer;
                         status = "已连接";
                     }
@@ -186,7 +218,7 @@ internal sealed class SpawnRelayClient : IDisposable
                     try { await finished.ConfigureAwait(false); }
                     finally
                     {
-                        lock (gate) { if (session == active) outgoing = null; }
+                        lock (gate) { if (session == active) ClearConnectionLocked(); }
                         channel.Writer.TryComplete();
                         connected.Cancel();
                         socket.Abort();
@@ -201,9 +233,9 @@ internal sealed class SpawnRelayClient : IDisposable
                 if (token.IsCancellationRequested) break;
                 if (connectedAt != 0 && Environment.TickCount64 - connectedAt > 300_000) failures = 0;
                 int seconds = Math.Min(900, 60 << Math.Min(failures++, 4)) + Random.Shared.Next(0, 11);
-                if (socket.HttpStatusCode == HttpStatusCode.TooManyRequests)
+                if (socket.HttpStatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
                 {
-                    seconds = Math.Max(seconds, 120);
+                    if (socket.HttpStatusCode == HttpStatusCode.TooManyRequests) seconds = Math.Max(seconds, 120);
                     if (socket.HttpResponseHeaders?.TryGetValue("Retry-After", out var advice) == true)
                     {
                         string? value = advice.FirstOrDefault();
@@ -226,18 +258,19 @@ internal sealed class SpawnRelayClient : IDisposable
         {
             lock (gate)
             {
-                if (session == active) outgoing = null;
+                if (session == active) ClearConnectionLocked();
                 active.Finished = true;
                 if (session != active) active.Lifetime.Dispose();
             }
         }
     }
 
-    private static async Task SendAsync(ClientWebSocket socket, ChannelReader<string> reader, CancellationToken token)
+    private async Task SendAsync(ClientWebSocket socket, ChannelReader<QueuedSend> reader, CancellationToken token)
     {
-        await foreach (var payload in reader.ReadAllAsync(token).ConfigureAwait(false))
+        await foreach (var send in reader.ReadAllAsync(token).ConfigureAwait(false))
         {
-            await socket.SendAsync(Encoding.UTF8.GetBytes(payload).AsMemory(), WebSocketMessageType.Text, true, token).ConfigureAwait(false);
+            lock (gate) { if (!pending.Remove(send)) continue; }
+            await socket.SendAsync(Encoding.UTF8.GetBytes(send.Payload).AsMemory(), WebSocketMessageType.Text, true, token).ConfigureAwait(false);
             await Task.Delay(1000, token).ConfigureAwait(false);
         }
     }
@@ -246,6 +279,7 @@ internal sealed class SpawnRelayClient : IDisposable
     {
         byte[] buffer = new byte[8192];
         using var frame = new MemoryStream();
+        (RelayScope Scope, bool Failed, string Type, long At)? lastResult = null;
         while (!token.IsCancellationRequested)
         {
             var part = await socket.ReceiveAsync(buffer.AsMemory(), token).ConfigureAwait(false);
@@ -257,15 +291,31 @@ internal sealed class SpawnRelayClient : IDisposable
                     throw new RelayRefusal($"服务拒绝协议（{(int?)socket.CloseStatus}）；已停止重试");
                 return;
             }
-            if (frame.Length + part.Count > 256 * 1024) throw new RelayRefusal("服务消息过大；已断开");
+            if (frame.Length + part.Count > SpawnRelayProtocol.MaxMessageBytes) throw new RelayRefusal("服务消息过大；已断开");
             frame.Write(buffer, 0, part.Count);
             if (!part.EndOfMessage) continue;
-            string json = StrictUtf8.GetString(frame.GetBuffer(), 0, (int)frame.Length);
+            bool parsed = SpawnRelayProtocol.TryRead(frame.GetBuffer().AsMemory(0, (int)frame.Length), out var message);
             frame.SetLength(0);
-            if (!SpawnRelayProtocol.TryRead(json, out var message)) continue;
+            if (!parsed) continue;
             lock (gate)
             {
-                if (session != active) return;
+                if (session != active || outgoing == null) return;
+                // Invalidate only sends already queued for this world, map and instance.
+                // A later event in the same place has its own queue entry.
+                if (message.Type is "ggnore" or "Attempt")
+                {
+                    // The short and detailed forms may arrive separately for the same result.
+                    long now = Environment.TickCount64;
+                    if (lastResult is { } previous && previous.Scope == message.Scope &&
+                        previous.Type != message.Type && previous.Failed == message.Failed && now - previous.At < 5_000)
+                    {
+                        lastResult = null;
+                        continue;
+                    }
+                    lastResult = (message.Scope, message.Failed, message.Type, now);
+                    pending.RemoveWhere(send => send.Scope == message.Scope);
+                    ownStarts.Remove(message.Scope);
+                }
                 if (incoming.Count >= 128) incoming.Dequeue();
                 incoming.Enqueue(message);
             }

@@ -28,7 +28,7 @@ public sealed partial class Plugin
             else
             {
                 Visibility.Hide(en);
-                expandedHunts.Remove(en);
+                if (mainExpandedKey.StartsWith(en + "\u0001", StringComparison.Ordinal)) mainExpandedKey = "";
                 autoHunts.Remove(hunt.cn);
             }
             lastHiddenHuntBuildUtc = DateTime.MinValue;

@@ -118,12 +118,9 @@ public sealed partial class Plugin
         RefreshHuntPointBoard();
     }
 
-    private double PointMapLastDeath(string world, HuntData hunt) =>
-        srankData?.dcs.FirstOrDefault(dc => dc.worlds.Contains(world, StringComparer.Ordinal))?.hunts.FirstOrDefault(row => row.en == hunt.en)
-            ?.worlds.FirstOrDefault(row => row.world == world)?.lastDeath ?? 0;
+    private double PointMapLastDeath(string world, HuntData hunt) => DeathOf(hunt.en, world);
 
-    private string? PointDatacenter(string world) =>
-        srankData?.dcs.FirstOrDefault(dc => dc.worlds.Contains(world, StringComparer.Ordinal))?.dc;
+    private string? PointDatacenter(string world) => worldCenters.GetValueOrDefault(world)?.dc;
 
     private double ScopedPointDeath(SpawnLocation location, HuntData hunt) => location.Instance == 0
         ? PointMapLastDeath(location.World, hunt) : 0;

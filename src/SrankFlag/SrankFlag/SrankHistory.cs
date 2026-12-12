@@ -23,7 +23,7 @@ internal sealed class SrankHistory
 		Converters = { (JsonConverter)new JsonStringEnumConverter() }
 	};
 
-	private readonly object gate = new object();
+	private readonly BatchedSave gate;
 
 	private readonly List<HistoryRecord> records = new List<HistoryRecord>();
 
@@ -37,8 +37,11 @@ internal sealed class SrankHistory
 	{
 		path = Path.Combine(pluginDirectory, FileName);
 		this.log = log;
+		gate = new BatchedSave(Save);
 		Load();
 	}
+
+	internal IDisposable DeferWrites() => gate.Defer();
 
 	internal bool Add(string monster, string server, string map, HistoryEventType type, HistorySource source, double eventTime)
 	{
@@ -128,7 +131,7 @@ internal sealed class SrankHistory
 		{
 			records.RemoveAt(MaxRecords);
 		}
-		Save();
+		gate.Request();
 		return true;
 	}
 
@@ -181,7 +184,7 @@ internal sealed class SrankHistory
 		lock (gate)
 		{
 			records.Clear();
-			Save();
+			gate.Request();
 		}
 	}
 
@@ -214,7 +217,7 @@ internal sealed class SrankHistory
 			}
 			if (!records.SequenceEqual(list))
 			{
-				Save();
+				gate.Request();
 			}
 		}
 		catch (Exception ex)

@@ -54,6 +54,8 @@ internal sealed class RelayInbound
 
 internal static class SpawnRelayProtocol
 {
+    internal const int MaxMessageBytes = 256 * 1024;
+    internal const int IdleSeconds = 45 * 60;
     private static readonly JsonSerializerOptions Options = new() { PropertyNameCaseInsensitive = true, MaxDepth = 12 };
     internal static bool SupportsAttempt(uint territory) => territory is
         147 or 400 or 402 or 612 or 613 or 621 or 813 or 814 or 817 or 957 or 959 or 961 or 1189 or 1191;
@@ -119,10 +121,10 @@ internal static class SpawnRelayProtocol
         return false;
     }
 
-    internal static bool TryRead(string json, out RelayInbound message)
+    internal static bool TryRead(ReadOnlyMemory<byte> json, out RelayInbound message)
     {
         message = null!;
-        if (string.IsNullOrWhiteSpace(json) || json.Length > 262144) return false;
+        if (json.IsEmpty || json.Length > MaxMessageBytes) return false;
         try
         {
             using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 12 });

@@ -270,7 +270,7 @@ internal static class ConditionForecast
 
 	public static string Describe(string en, double now)
 	{
-		if (!Specs.TryGetValue(en, out Spec value))
+		if (!Specs.TryGetValue(en, out var value))
 		{
 			return "";
 		}
@@ -280,7 +280,7 @@ internal static class ConditionForecast
 			Cache.Clear();
 			cacheBucket = num;
 		}
-		if (Cache.TryGetValue(en, out string value2))
+		if (Cache.TryGetValue(en, out var value2))
 		{
 			return value2;
 		}
@@ -291,7 +291,7 @@ internal static class ConditionForecast
 
 	public static string LabelOf(string en)
 	{
-		if (!Specs.TryGetValue(en, out Spec value))
+		if (!Specs.TryGetValue(en, out var value))
 		{
 			return "";
 		}
@@ -300,7 +300,7 @@ internal static class ConditionForecast
 
 	public static Window? NextWindow(string en, double now)
 	{
-		if (!double.IsFinite(now) || !Specs.TryGetValue(en, out Spec value))
+		if (!double.IsFinite(now) || !Specs.TryGetValue(en, out var value))
 		{
 			return null;
 		}
@@ -429,7 +429,7 @@ internal static class ConditionForecast
 
 	private static List<Window> WeatherWindows(Spec sp, double now, double until)
 	{
-		if (!Zones.TryGetValue(sp.Zone, out (int, string)[] value))
+		if (!Zones.TryGetValue(sp.Zone, out var value))
 		{
 			return new List<Window>();
 		}
@@ -491,7 +491,7 @@ internal static class ConditionForecast
 				double num5 = (double)num2 * 4200.0 + item2 * 175.0;
 				if (!(num5 <= now))
 				{
-					if (sp.Zone.Length > 0 && sp.Weather.Length != 0 && Zones.TryGetValue(sp.Zone, out (int, string)[] value))
+					if (sp.Zone.Length > 0 && sp.Weather.Length != 0 && Zones.TryGetValue(sp.Zone, out var value))
 					{
 						list.AddRange(IntersectWeather(num4, num5, value, sp.Weather));
 					}

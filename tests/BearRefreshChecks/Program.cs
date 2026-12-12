@@ -88,6 +88,33 @@ using (var cancel = new CancellationTokenSource(25))
 }
 
 var now = new DateTime(2026, 11, 18, 3, 0, 0, DateTimeKind.Utc);
+HuntBoard? ParseBoard(string json)
+{
+    using var document = JsonDocument.Parse(json);
+    return HuntBoard.Parse(document.RootElement, world => world == "水晶塔", 100000);
+}
+Check(ParseBoard("{}") == null, "Missing relay data cannot release active hunts");
+Check(ParseBoard("""{"relay":{}}""") is { Entries.Count: 0 }, "Recognise a genuinely empty board");
+Check(ParseBoard("""{"relay":{"其他大区":{}}}""") == null, "A foreign DC is not an empty current board");
+Check(ParseBoard("""{"relay":{"水晶塔":{"Safat":[]}}}""") == null, "Malformed data is not an empty current board");
+var board = ParseBoard("""{"generated":99900,"relay":{"水晶塔":{"Safat":[99800,1,2]},"其他大区":{"Safat":[100000,1,2]}}}""")!;
+Check(board.Current(101200) && !board.Current(101201), "Cached snapshot expires 20 minutes after last successful fetch");
+Check(board.WorldCount == 1 && board.Entries.Single().World == "水晶塔", "Only main DC matches");
+var quiet = ParseBoard("""{"generated":91000,"relay":{"水晶塔":{"Safat":[91000,1,2]}}}""")!;
+Check(quiet.Current(100000) && !quiet.Entries.Single().Expired(100000), "Two quiet hours do not invalidate a reachable board");
+Check(quiet.ObservedAt == 100000 && quiet.GeneratedAt == 91000, "Keep reception and server generation timestamps separate");
+var spawn = board.Entries.Single();
+Check(!spawn.Expired(171800) && spawn.Expired(171801), "20 hour spawn limit");
+Check(!spawn.Killed(99769) && spawn.Killed(99770), "Kill tolerance");
+var interval = TimeSpan.FromMinutes(3);
+var pending = new TaskCompletionSource();
+Check(!BearRefreshPolicy.CanPoll("豆豆柴", pending.Task, interval, interval), "No overlapping polls");
+pending.SetResult();
+Check(!BearRefreshPolicy.CanPoll("豆豆柴", pending.Task, interval - TimeSpan.FromSeconds(1), interval), "An HTTP failure must not bypass throttling");
+Check(BearRefreshPolicy.CanPoll("豆豆柴", pending.Task, interval, interval), "Completed request must not prevent the next poll");
+Check(BearRefreshPolicy.CanPoll("豆豆柴", Task.FromCanceled(new CancellationToken(true)), interval, interval), "Cancelled request must not stall polling");
+foreach (string dc in new[] { "陆行鸟", "猫小胖", "莫古力" })
+    Check(!BearRefreshPolicy.CanPoll(dc, null, interval, TimeSpan.Zero), "No automatic main-site polling outside 豆豆柴");
 Check(BearRefreshPolicy.NextPublicRefresh(now, DateTime.MinValue, DateTime.MinValue) == now.AddMinutes(1), "Switching regions bypassed the global limit");
 Check(BearRefreshPolicy.NextPublicRefresh(now, now, DateTime.MinValue) == now.AddMinutes(5), "Same region allowed a premature refresh");
 Check(BearRefreshPolicy.NextPublicRefresh(now, now, now.AddMinutes(12)) == now.AddMinutes(12), "Retry-After did not take priority");

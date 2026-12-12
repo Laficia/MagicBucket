@@ -35,6 +35,8 @@ internal abstract class ResponsiveAddon : NativeAddon
         try
         {
             savedSizes ??= new();
+            if (savedSizes.TryGetValue(InternalName, out var old) && old is [var width, var height]
+                && width == Size.X && height == Size.Y) return;
             savedSizes[InternalName] = [Size.X, Size.Y];
             File.WriteAllText(SizeFile, JsonSerializer.Serialize(savedSizes));
         }
@@ -68,7 +70,9 @@ internal abstract class ResponsiveAddon : NativeAddon
 
     private void PositionGrip()
     {
-        if (resizeGrip != null) resizeGrip.Position = Size - new Vector2(23, 22);
+        if (resizeGrip == null) return;
+        var target = Size - new Vector2(23, 22);
+        if (resizeGrip.Position != target) resizeGrip.Position = target;
     }
 
     private unsafe void BeginResize(AtkEventListener* listener, AtkEventType type, int param, AtkEvent* evt, AtkEventData* data)
@@ -106,7 +110,42 @@ internal abstract class ResponsiveAddon : NativeAddon
     protected unsafe override void OnHide(AtkUnitBase* addon) { EndResize(); RememberSize(); base.OnHide(addon); }
     protected unsafe override void OnFinalize(AtkUnitBase* addon) { EndResize(); resizeGrip = null; base.OnFinalize(addon); }
 
-    protected static float Flow(float width, float y, params NodeBase?[] nodes)
+    protected static ThemedTextNode AttachText(NodeBase parent, string text, uint fontSize, Vector4? color = null)
+    {
+        var node = new ThemedTextNode
+        {
+            Size = new Vector2(120, 22), FontType = FontType.Axis, FontSize = fontSize,
+            String = text
+        };
+        if (color.HasValue) node.TextColor = color.Value;
+        node.AttachNode(parent);
+        return node;
+    }
+
+    protected static TextButtonNode AttachButton(NodeBase parent, string text, Action clicked)
+    {
+        var node = new TextButtonNode { Size = new Vector2(96, 26), String = text, OnClick = clicked };
+        NativeButtonStyle.Prepare(node);
+        NativeButtonStyle.InitHover(node);
+        NativeButtonStyle.Apply(node, text, 180, 26, false);
+        node.AttachNode(parent);
+        return node;
+    }
+
+    // Setting Size also resets the toolkit's scroll position and recomputes its hit area.
+    // Change it only on a real resize, using the final content height for the new bounds.
+    protected void UpdateScroll(ScrollingNode<ResNode> list, float contentBottom)
+    {
+        var viewport = new Vector2(MathF.Floor(BodyWidth), MathF.Floor(BodyHeight));
+        float contentHeight = MathF.Ceiling(MathF.Max(contentBottom, viewport.Y));
+        bool heightChanged = list.ContentNode.Height != contentHeight;
+        if (list.Position != ContentStartPosition) list.Position = ContentStartPosition;
+        if (heightChanged) list.ContentNode.Height = contentHeight;
+        if (list.Size != viewport) list.Size = viewport;
+        else if (heightChanged) list.ScrollBarNode.UpdateScrollParams();
+    }
+
+    protected static float Flow(float width, float y, params ReadOnlySpan<NodeBase?> nodes)
     {
         float x = 0, rowHeight = 0;
         foreach (var node in nodes)

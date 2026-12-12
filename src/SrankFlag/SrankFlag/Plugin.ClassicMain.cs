@@ -72,11 +72,11 @@ public sealed partial class Plugin
             ClassicToolbarButton("设置", actions.OpenSettings);
             ClassicToolbarButton("前往", actions.OpenAuto);
             ClassicToolbarButton("停止", actions.StopAll);
-            string search = searchText;
+            string search = mainFilters.Search;
             ImGui.SetNextItemWidth(MathF.Min(210 * scale, ImGui.GetContentRegionAvail().X * .55f));
             if (ImGui.InputTextWithHint("##classicSearch", "搜索怪名 / 地图", ref search, 100))
             { actions.Search(search); InvalidateClassicMain(); }
-            ClassicSameLine("刷新");
+            ClassicSameLine(data.Fetching ? "加载中…" : "刷新");
             if (ImGui.Button(data.Fetching ? "加载中…###refresh" : "刷新###refresh")) { actions.Refresh(); InvalidateClassicMain(); }
             bool open = data.OnlyOpen;
             ClassicSameLine("开闸", ImGui.GetFrameHeight());
@@ -104,8 +104,13 @@ public sealed partial class Plugin
             ImGui.TextUnformatted(data.Counts);
             if (data.Status.Length > 0) ImGui.TextWrapped(data.Status);
             float width = MathF.Max(1, ImGui.GetContentRegionAvail().X - ImGui.GetStyle().ScrollbarSize);
-            float serverWidth = Math.Clamp(width * .24f, 70 * scale, 150 * scale);
+            // Reserve measured text widths even when the user's font and UI scales differ.
+            float gap = 6 * scale;
+            float serverMin = MathF.Max(ImGui.CalcTextSize("伊修加德").X,
+                ImGui.CalcTextSize("服务器 ↕").X + 2 * ImGui.GetStyle().FramePadding.X) + gap;
+            float serverWidth = MathF.Max(serverMin, Math.Clamp(width * .24f, 70 * scale, 150 * scale));
             float valueWidth = Math.Clamp(width * .24f, 84 * scale, 155 * scale);
+            if (!data.OnlyOpen) valueWidth = MathF.Max(valueWidth, ImGui.CalcTextSize("888:88:88").X + gap);
             float barX = MathF.Max(serverWidth + 1, width - valueWidth);
             DrawClassicHeaders(data, actions, serverWidth, barX);
             bool showRows = ImGui.BeginChild("classicHunts", Vector2.Zero);
@@ -199,6 +204,7 @@ public sealed partial class Plugin
             classicLabelMetrics = metrics;
             classicHuntLabels.Clear();
         }
+        float percentWidth = MathF.Max(53 * scale, ImGui.CalcTextSize("100%").X + 8 * scale);
         foreach (var row in data.Hunts)
         {
             ImGui.PushID(row.Key);
@@ -236,7 +242,7 @@ public sealed partial class Plugin
                     draw.PopClipRect();
                     if (data.OnlyOpen)
                     {
-                        float meter = MathF.Max(0, valueWidth - 53 * scale);
+                        float meter = MathF.Max(0, valueWidth - percentWidth);
                         var min = origin + new Vector2(barX, ImGui.GetTextLineHeight() * .35f);
                         var max = min + new Vector2(meter, 6 * scale);
                         ImGui.GetWindowDrawList().AddRectFilled(min, max, ImGui.GetColorU32(ImGuiCol.FrameBg));
@@ -300,7 +306,12 @@ public sealed partial class Plugin
             ImGui.TextWrapped(row.World + " · " + row.Map);
             string? method = ConditionCatalog.Find(row.En)?.Method;
             if (!string.IsNullOrEmpty(method)) ImGui.TextWrapped(method);
-            if (row.Condition.Length > 0) ImGui.TextColored(NativePalette.Text(NativeTheme.ConditionColor(row.ConditionPhase), classicPaletteText), row.Condition);
+            if (row.Condition.Length > 0)
+            {
+                ImGui.PushTextWrapPos(0);
+                try { ImGui.TextColored(NativePalette.Text(NativeTheme.ConditionColor(row.ConditionPhase), classicPaletteText), row.Condition); }
+                finally { ImGui.PopTextWrapPos(); }
+            }
             if (row.ConditionRange.Length > 0) ImGui.TextWrapped(row.ConditionRange);
             if (row.PointsHint.Length > 0) ImGui.TextWrapped(row.PointsHint);
             ImGui.TextDisabled("目的地与操作");
@@ -309,13 +320,26 @@ public sealed partial class Plugin
             string watch = row.Watched ? "移出悬浮窗" : "加入悬浮窗";
             if (crystal) ClassicSameLine(watch);
             if (ImGui.Button(watch)) { actions.ToggleWatch(row.En, row.World); InvalidateClassicMain(); }
-            if (row.HasPointMap) ClassicToolbarButton("查看点位图", () => actions.ViewPointMap(row.En, row.World));
-            ClassicToolbarButton(row.Triggered ? "已被抢触" : row.HasSpecial ? "执行触发" : "自动前往", () => actions.Primary(row.En, row.World));
-            foreach (var point in row.Points)
+            if (row.HasPointMap)
             {
-                if (!point.Special && !point.Aetheryte)
-                    ClassicToolbarButton($"({point.X:F1}, {point.Y:F1})",
-                        () => actions.FlagPoint(row.En, row.World, point.Instance, point.X, point.Y));
+                ClassicSameLine("查看点位图");
+                if (ImGui.Button("查看点位图")) actions.ViewPointMap(row.En, row.World);
+            }
+            string primary = row.Triggered ? "已被抢触" : row.HasSpecial ? "执行触发" : "自动前往";
+            ClassicSameLine(primary);
+            if (ImGui.Button(primary)) actions.Primary(row.En, row.World);
+            for (int i = 0; i < row.Points.Count; i++)
+            {
+                var point = row.Points[i];
+                if (point.Special || point.Aetheryte) continue;
+                // Different points can round to the same one-decimal coordinate label.
+                ImGui.PushID(i);
+                try
+                {
+                    ClassicSameLine(point.Label);
+                    if (ImGui.Button(point.Label)) actions.FlagPoint(row.En, row.World, point.Instance, point.X, point.Y);
+                }
+                finally { ImGui.PopID(); }
             }
         }
         finally { ImGui.Unindent(10); }

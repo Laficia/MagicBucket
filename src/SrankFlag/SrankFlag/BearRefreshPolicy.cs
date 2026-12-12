@@ -1,5 +1,6 @@
 using System;
 using System.Text.Json;
+using System.Threading.Tasks;
 
 namespace SrankFlag;
 
@@ -13,6 +14,8 @@ internal static class BearRefreshPolicy
         => new(Math.Max(failureUntil.Ticks, Math.Max((global + PublicGlobalInterval).Ticks, (dc + PublicDcInterval).Ticks)), DateTimeKind.Utc);
 
     internal static bool UsesMainSite(string dc)=>string.Equals(dc,"豆豆柴",StringComparison.Ordinal);
+    internal static bool CanPoll(string dc, Task? request, TimeSpan elapsed, TimeSpan interval) =>
+        UsesMainSite(dc) && request is not { IsCompleted: false } && elapsed >= interval;
     internal static bool CanStart(string dc,bool manual,TimeSpan sinceLastFetch)
         => (manual||UsesMainSite(dc))&&sinceLastFetch>=(manual?TimeSpan.FromSeconds(10):TimeSpan.FromMinutes(15));
     internal static bool UseSharedDuringBackoff(string dc, bool manual, DateTime now, DateTime blockedUntil)

@@ -24,6 +24,8 @@ public sealed partial class Plugin
     private void SavePrefs() => saves++;
     private void Print(string value) => message = value;
     private void InvalidateClassicMain() { }
+    private bool travelSessionEnded;
+    private void EndTravelSession() => travelSessionEnded = true;
     private void StopAssistRelay() { }
 
     internal static void CheckPresentation(Action<bool, string> check)
@@ -71,7 +73,9 @@ public sealed partial class Plugin
         ui.settingsWindowOpen = ui.historyWindowOpen = ui.autoRunOpen = ui.autoHudOpen = true;
         ui.conditionFloatingOpen = ui.hiddenHuntsOpen = ui.spawnAssistOpen = ui.mapOpen = true;
         ui.resetConfirmScope = new();
+        check(!ui.travelSessionEnded, "A map or UI transition cancelled the travel session");
         ui.ClientState_OnLogout(0, 0);
+        check(ui.travelSessionEnded, "Pending travel actions survived logout");
         check(!ui.mainWindowOpen && !ui.settingsWindowOpen && !ui.historyWindowOpen && !ui.autoRunOpen && !ui.autoHudOpen &&
             !ui.conditionWindowOpen && !ui.conditionFloatingOpen && !ui.hiddenHuntsOpen && !ui.spawnAssistOpen && !ui.mapOpen &&
             ui.resetConfirmScope == null, "an old session requested windows or reset confirmation after logout");
