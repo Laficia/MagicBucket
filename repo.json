@@ -1,34 +1,30 @@
 [
-    {
-        "Author":  "hunhuan",
-        "Name":  "魔法水桶",
-        "InternalName":  "SrankFlag",
-        "AssemblyVersion":  "1.2.14.12",
-        "Description":  "国服四大区 S 怪开闸监控、条件订阅、原生窗口与地图排点，支持手动读取雀巢击杀时间及当前服线的排点。",
-        "ApplicableVersion":  "any",
-        "RepoUrl":  "https://github.com/Laficia/MagicBucket",
-        "Tags":  [
-                     "srank",
-                     "hunt",
-                     "flag"
-                 ],
-        "CategoryTags":  [
-                             "utility"
-                         ],
-        "DalamudApiLevel":  15,
-        "LoadRequiredState":  0,
-        "LoadSync":  false,
-        "CanUnloadAsync":  false,
-        "LoadPriority":  0,
-        "Punchline":  "四大区 S 怪计时与雀巢排点。",
-        "AcceptsFeedback":  true,
-        "Changelog":  "## 熊站点位优先\n\n- 主站按需核对熊站当轮排点。打开看板后，如果轮次仍在核对，插件会很快再读一次共享数据。\n- 四个大区的坐标和点位图继续优先显示熊站。熊站不可用时，自动使用雀巢同服同线的点位。",
-        "DownloadLinkInstall":  "https://github.com/Laficia/MagicBucket/releases/download/v1.2.14.12/SrankFlag.zip",
-        "DownloadLinkUpdate":  "https://github.com/Laficia/MagicBucket/releases/download/v1.2.14.12/SrankFlag.zip",
-        "DownloadLinkTesting":  "https://github.com/Laficia/MagicBucket/releases/download/v1.2.14.12/SrankFlag.zip",
-        "IconUrl":  "https://raw.githubusercontent.com/Laficia/MagicBucket/main/assets/icon.png",
-        "LastUpdate":  1796925838,
-        "IsHide":  false,
-        "IsTestingExclusive":  false
-    }
+  {
+    "Author": "Laficia",
+    "Name": "旧库已停更，请迁移到主库",
+    "InternalName": "LaficiaRepoNotice",
+    "AssemblyVersion": "1.0.0.1",
+    "Description": "主库地址\nhttps://raw.githubusercontent.com/Laficia/DalamudPlugins/main/pluginmaster.json\n\n1. 在卫月设置的「第三方插件库」中添加上面的地址，保存并刷新。\n2. 确认主库能加载后，停用旧地址。\n3. 如插件仍绑定旧库，请备份并保留配置，卸载旧来源的插件后从主库重装。\n\n已使用主库的玩家无需操作。点击项目主页可查看换源步骤，无需安装本提示。",
+    "ApplicableVersion": "any",
+    "RepoUrl": "https://github.com/Laficia/DalamudPlugins/blob/main/MIGRATION.md",
+    "Tags": [
+      "旧库",
+      "迁移",
+      "Laficia",
+      "主库"
+    ],
+    "DalamudApiLevel": 15,
+    "LoadRequiredState": 0,
+    "LoadSync": false,
+    "CanUnloadAsync": false,
+    "LoadPriority": 0,
+    "Punchline": "无需安装此提示。展开查看主库地址，原插件可继续使用。",
+    "AcceptsFeedback": true,
+    "DownloadLinkInstall": "https://github.com/Laficia/DalamudPlugins/releases/download/notice-v1.0.0.1/LaficiaRepoNotice.zip",
+    "DownloadLinkUpdate": "https://github.com/Laficia/DalamudPlugins/releases/download/notice-v1.0.0.1/LaficiaRepoNotice.zip",
+    "DownloadLinkTesting": "https://github.com/Laficia/DalamudPlugins/releases/download/notice-v1.0.0.1/LaficiaRepoNotice.zip",
+    "LastUpdate": 1797155677,
+    "IsHide": false,
+    "IsTestingExclusive": false
+  }
 ]
