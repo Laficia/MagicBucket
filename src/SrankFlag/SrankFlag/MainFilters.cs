@@ -65,3 +65,31 @@ internal sealed class MainFilters
         if (patch != "ALL" && !patches.Remove(patch)) patches.Add(patch);
     }
 }
+
+// Keep the same order as the hunt catalogue so A+B and B+A share one filter.
+internal static class BoardDcs
+{
+    internal static string[] Restore(string[] available, string[]? saved, string fallback)
+    {
+        var valid = available.Where(dc => saved?.Contains(dc) == true).ToArray();
+        if (valid.Length != 0) return valid;
+        return available.Contains(fallback) ? [fallback] : available.Take(1).ToArray();
+    }
+
+    internal static string[] Toggle(string[] available, string[] selected, string choice)
+    {
+        if (!available.Contains(choice) || selected.Length == 1 && selected[0] == choice) return selected;
+        return available.Where(dc => selected.Contains(dc) != (dc == choice)).ToArray();
+    }
+
+    internal static string[] Parse(string[] available, string[] args, string? local)
+    {
+        if (args.Length == 1)
+        {
+            if (args[0] is "全部" or "全选" or "全区" || args[0].Equals("all", StringComparison.OrdinalIgnoreCase)) return available;
+            if (args[0] is "CURRENT" or "本区" or "仅本区") return local != null && available.Contains(local) ? [local] : [];
+        }
+        var names = string.Join(' ', args).Split([' ', ',', '，', '、', '+'], StringSplitOptions.RemoveEmptyEntries);
+        return names.Any(name => !available.Contains(name)) ? [] : available.Where(names.Contains).ToArray();
+    }
+}

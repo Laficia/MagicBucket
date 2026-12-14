@@ -37,7 +37,7 @@ public sealed partial class Plugin
     private HuntData? HuntAtLocation(SpawnLocation location)
     {
         string map = Normalize(TerritoryName(location.Territory));
-        return srankData?.data?.hunts.FirstOrDefault(hunt => Normalize(hunt.map) == map);
+        return worldCenters.GetValueOrDefault(location.World)?.hunts.FirstOrDefault(hunt => Normalize(hunt.map) == map);
     }
 
     private void RecordCurrentSpawnAttempt(bool success)
@@ -103,6 +103,7 @@ public sealed partial class Plugin
             var now = DateTimeOffset.UtcNow;
             if (now < nextNestMapRequest) { Print("雀巢排点刚查询过，请稍后再试。"); return; }
             nextNestMapRequest = now.AddSeconds(10);
+            nestPointFetchAt[dc] = now.ToUnixTimeSeconds();
             assistMapNotice = (location, "正在读取雀巢排点…");
             RefreshHuntPointBoard();
             _ = FetchNestMap(location, hunt, dc, ++nestMapGeneration, cts.Token);
@@ -136,10 +137,7 @@ public sealed partial class Plugin
                 foreach (uint line in NestSource.Lines(newest, dc, location, hunt.en, now))
                 {
                     var scope = location with { Instance = line };
-                    var report = NestSource.ParseMap(newest, dc, scope, hunt.en, hunt.map, NestKnownDeath(scope, hunt), now);
-                    if (report == null) continue;
-                    nestMaps[scope] = report;
-                    available.Add(scope);
+                    if (PointMapData(scope, hunt, now).Nest != null) available.Add(scope);
                 }
                 if (!followPointMapLocation && !selectedPointLine.HasValue && location.Instance == 0 && HuntLineOverride(hunt.en, location.World) <= 0 &&
                     available.Count > 0 && !available.Contains(location))
@@ -183,7 +181,8 @@ public sealed partial class Plugin
         MaybeStartPointsFetch(force: true);
         var now = DateTimeOffset.UtcNow;
         long seconds = now.ToUnixTimeSeconds();
-        if (BestPointObservation(location, hunt.en) is { } row && IsCurrentBear(location, hunt, row, seconds))
+        MaybeStartNestPoints(dc, seconds);
+        if (PointMapData(location, hunt, seconds).Current)
         {
             if (manual) Print($"{location.World} · 当前轮次的熊站排点可用。");
             return;
@@ -191,19 +190,12 @@ public sealed partial class Plugin
         if (!liveMaps.TryGetValue(hunt.en, out var geometry))
         {
             if (manual) Print("正在同步熊站地图，同时查询雀巢排点。");
-            MaybeStartNestPoints(dc, seconds);
             return;
         }
-        if (!manual && seconds - pointScopeFetchAt.GetValueOrDefault(location) < 120)
-        {
-            // A scope refresh can be pending while the shared Nest data is already usable.
-            MaybeStartNestPoints(dc, seconds);
-            return;
-        }
+        if (!manual && seconds - pointScopeFetchAt.GetValueOrDefault(location) < 120) return;
         if (!assistBearMap.Begin(location, now, out string reason))
         {
             if (manual) Print(reason);
-            else MaybeStartNestPoints(dc, seconds);
             return;
         }
         pointScopeFetchAt[location] = seconds;
@@ -268,7 +260,6 @@ public sealed partial class Plugin
                     });
                 }
                 if (observation != null || !pending || retry > TimeSpan.Zero || attempt == 2) break;
-                await framework.RunOnFrameworkThread(() => MaybeStartNestPoints(dc, DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
                 await Task.Delay(TimeSpan.FromSeconds(attempt == 0 ? 5 : 10), token).ConfigureAwait(false);
             }
         }
@@ -279,12 +270,11 @@ public sealed partial class Plugin
         {
             if (token.IsCancellationRequested) return;
             var now = DateTimeOffset.UtcNow;
-            assistBearMap.End(location, location, now, null, retry);
+            assistBearMap.End(location, now, retry);
             if (observation != null && liveMaps.TryGetValue(hunt.en, out var currentMap) && currentMap.version == observation.Version)
                 manualPointRows[(location.World, hunt.en, location.Instance)] = observation;
-            if (BestPointObservation(location, hunt.en) is { } current && IsCurrentBear(location, hunt, current, now.ToUnixTimeSeconds()))
+            if (PointMapData(location, hunt, now.ToUnixTimeSeconds()).Current)
                 assistBearMap.MarkSiteQuery(location, now);
-            else MaybeStartNestPoints(dc, now.ToUnixTimeSeconds());
             assistMapNotice = (location, notice);
             RefreshPointViews();
         });

@@ -84,13 +84,18 @@ public sealed partial class Plugin
             string worlds = data.WorldMenuLabel.Length == 0 ? "服务器" : data.WorldMenuLabel;
             ClassicSameLine(worlds);
             if (ImGui.Button(worlds + "###classicWorlds")) ImGui.OpenPopup("classicWorldFilter");
-            if (data.NeedsManualRefresh) ImGui.TextDisabled("本大区仅手动加载熊站数据");
             ImGui.TextUnformatted("大区");
+            bool allDcs = data.Dcs.Count > 0 && data.SelectedDcs.Count == data.Dcs.Count;
+            ClassicSameLine("全区", ImGui.GetFrameHeight());
+            if (ImGui.Checkbox("全区", ref allDcs)) { actions.SelectDc("ALL"); InvalidateClassicMain(); }
             foreach (string dc in data.Dcs)
             {
+                bool selected = data.SelectedDcs.Contains(dc);
                 ClassicSameLine(dc, ImGui.GetFrameHeight());
-                if (ImGui.RadioButton(dc, data.DcSelected == dc)) { actions.SelectDc(dc); InvalidateClassicMain(); }
+                if (ImGui.Checkbox(dc, ref selected)) { actions.SelectDc(dc); InvalidateClassicMain(); }
             }
+            ClassicSameLine("仅本区");
+            if (ImGui.Button("仅本区")) { actions.SelectDc("CURRENT"); InvalidateClassicMain(); }
             ImGui.TextUnformatted("版本");
             for (int index = 0; index < data.PatchKeys.Count; index++)
             {
@@ -175,8 +180,11 @@ public sealed partial class Plugin
                         if (ImGui.SmallButton("全服")) { actions.AllWorlds(); InvalidateClassicMain(); }
                         ImGui.SameLine(); if (ImGui.SmallButton("清空")) { actions.ClearWorlds(); InvalidateClassicMain(); }
                         ImGui.SameLine(); if (ImGui.SmallButton("本服")) { actions.CurrentWorldOnly(); InvalidateClassicMain(); }
+                        float secondColumn = ImGui.GetCursorPosX() + ImGui.GetFrameHeight() + ImGui.CalcTextSize("伊修加德").X
+                            + ImGui.GetStyle().ItemInnerSpacing.X + ImGui.GetStyle().ItemSpacing.X * 2;
                         for (int item = 0; item < data.Worlds.Count; item++)
                         {
+                            if (data.Worlds.Count > 8 && item % 2 == 1) ImGui.SameLine(secondColumn);
                             bool on = data.WorldOn[item];
                             if (ImGui.Checkbox(data.Worlds[item], ref on)) { actions.ToggleWorld(data.Worlds[item]); InvalidateClassicMain(); }
                         }

@@ -249,7 +249,7 @@ public sealed partial class Plugin
 			AutoLeave = autoLeaveDuty,
 			ConfirmReturn = autoConfirmReturn,
 			LightTheme = lightMode,
-			Status = ((restartAt > 0.0) ? ("维护 T 已同步 · " + currentDc) : ("当前大区 · " + currentDc))
+			Status = ((restartAt > 0.0) ? ("维护 T 已同步 · " + BoardLabel) : ("当前大区 · " + BoardLabel))
 		};
 	}
 

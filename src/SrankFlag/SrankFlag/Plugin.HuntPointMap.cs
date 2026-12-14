@@ -77,38 +77,56 @@ public sealed partial class Plugin
         uint line = selectedPointLine ?? (current ? origin.Instance : PreferredPointScope(hunt, origin.World)?.Instance ?? 0);
         var location = origin with { Instance = line };
         shownPointLocation = location;
-        var observation = BestPointObservation(location, hunt.en);
-        bool currentBear = observation != null && IsCurrentBear(location, hunt, observation, seconds);
-        bool canReview = !currentBear && observation?.Reviewable(seconds, ScopedPointDeath(location, hunt)) == true;
+        var (observation, currentBear, _) = PointMapData(location, hunt, seconds);
+        bool canReview = !currentBear && observation?.Reviewable(seconds, ScopedPointDeath(location, hunt, seconds)) == true;
         if (!canReview) historicalPointScope = null;
         bool showingHistory = canReview && historicalPointScope == location;
         var points = ResolveHuntMapPoints(location, hunt, now, out var source, showingHistory);
         string lineText = line > 0 ? $" · {line}线" : current || pointMapLines.Contains(0u) ? " · 无分线" : "";
         string status = source + (observation == null ? "" : $" · 主站观测 {DateTimeOffset.FromUnixTimeSeconds((long)observation.Observed).ToLocalTime():MM-dd HH:mm:ss}" +
-            (currentBear ? $"（排除 {observation.Flags.Count}）" : "（待核验）"));
+            (currentBear ? $"（排除 {points.Count(point => point.Kind == SpawnPointKind.Excluded)}）" : "（待核验）"));
         if (assistMapNotice is { } result && result.Key == location) status += " · " + result.Text;
         if (assistBearMap.Pending == location) status = "正在查询所选服线…" + " · " + status;
         if (source == "静态候选点") status += " · 暂无此服线的实时排点";
         huntMapBoard = new($"{location.World} · {hunt.map}{lineText} · {hunt.cn}（{source}）",
             GetHuntMapTexture(origin.Territory), points, pointMapLines.Length > 1 ? "切换分线" : null,
             status, canReview ? (showingHistory ? "返回当前排点" : "查看历史排点") : null);
-        if (!showingHistory && !currentBear) RequestPointMapData(location, hunt, false);
+        if (!showingHistory) RequestPointMapData(location, hunt, false);
     }
 
-    private PointMapObservation? BestPointObservation(SpawnLocation location, string hunt)
+    private SpawnMapPoints.Round? CurrentPointRound(SpawnLocation location, HuntData hunt, long now) =>
+        SpawnMapPoints.Fresh(pointsUpdatedAt, now, 0, 600) && PointDatacenter(location.World) is { } dc
+            ? SpawnMapPoints.ReadRound(pointRoundTimers, location.World, dc, hunt.en, Math.Max(1u, location.Instance), now)
+            : null;
+
+    private (PointMapObservation? Bear, bool Current, NestSource.Map? Nest) PointMapData(SpawnLocation location, HuntData hunt, long now)
     {
-        if (!liveMaps.TryGetValue(hunt, out var geometry)) return null;
-        var key = (location.World, hunt, location.Instance);
+        liveMaps.TryGetValue(hunt.en, out var geometry);
+        var key = (location.World, hunt.en, location.Instance);
         var bulk = pointMapObservations.GetValueOrDefault(key);
         var single = manualPointRows.GetValueOrDefault(key);
-        if (single?.Version != geometry.version) single = null;
-        if (bulk?.Version != geometry.version) bulk = null;
+        if (single?.Version != geometry?.version) single = null;
+        if (bulk?.Version != geometry?.version) bulk = null;
         if (manualPointRounds.TryGetValue(key, out var round))
         {
             if (bulk != null && !SpawnMapPoints.MatchesCutoff(bulk, round.Cutoff, round.Seen)) bulk = null;
             if (single != null && !SpawnMapPoints.MatchesCutoff(single, round.Cutoff, round.Seen)) single = null;
         }
-        return single != null && (bulk == null || single.Observed >= bulk.Observed) ? single : bulk;
+        var site = CurrentPointRound(location, hunt, now);
+        if (site is { } active)
+        {
+            if (bulk != null && !active.Matches(bulk)) bulk = null;
+            if (single != null && !active.Matches(single) && !active.SupersededBy(single, pointsUpdatedAt)) single = null;
+        }
+        var best = single != null && (bulk == null || single.Observed >= bulk.Observed) ? single : bulk;
+        double death = ScopedPointDeath(location, hunt, now);
+        // Either feed can learn of a new kill before the other one.
+        double latest = Math.Max(death, Math.Max(site?.Death ?? 0, best?.Death ?? 0));
+        var nest = CurrentNestMap(location, hunt, now, latest);
+        if (best != null && nest != null && best.SupersededByNest(nest.Anchor, nest.Death)) best = null;
+        bool current = best != null && site is { } verified &&
+            best.Current(now, death, verified.Matches(best) ? pointsUpdatedAt : 0);
+        return (best, current, nest);
     }
 
     private void ToggleHuntMapHistory()
@@ -118,21 +136,10 @@ public sealed partial class Plugin
         RefreshHuntPointBoard();
     }
 
-    private double PointMapLastDeath(string world, HuntData hunt) => DeathOf(hunt.en, world);
-
     private string? PointDatacenter(string world) => worldCenters.GetValueOrDefault(world)?.dc;
 
-    private double ScopedPointDeath(SpawnLocation location, HuntData hunt) => location.Instance == 0
-        ? PointMapLastDeath(location.World, hunt) : 0;
-
-    private bool IsCurrentBear(SpawnLocation location, HuntData hunt, PointMapObservation row, long now)
-    {
-        if (!SpawnMapPoints.Fresh(pointsUpdatedAt, now, 0, 600) || PointDatacenter(location.World) is not { } dc) return false;
-        bool sameRound = SpawnMapPoints.MatchesRound(pointRoundTimers, location.World, dc, hunt.en, Math.Max(1u, location.Instance), row);
-        if (!sameRound && (row.Observed < pointsUpdatedAt || !manualPointRows.TryGetValue((location.World, hunt.en, location.Instance), out var direct) || direct != row))
-            return false;
-        return row.Current(now, ScopedPointDeath(location, hunt), sameRound ? pointsUpdatedAt : 0);
-    }
+    private double ScopedPointDeath(SpawnLocation location, HuntData hunt, long now) => location.Instance == 0
+        ? DeathOf(hunt.en, location.World, now) : 0;
 
     private uint PointTerritory(HuntData hunt)
     {
@@ -146,8 +153,9 @@ public sealed partial class Plugin
 
     private IEnumerable<uint> KnownPointLines(SpawnLocation origin, HuntData hunt, long now)
     {
-        var bear = pointMapObservations.Concat(manualPointRows).Where(pair => pair.Key.World == origin.World && pair.Key.Hunt == hunt.en &&
-            IsCurrentBear(origin with { Instance = pair.Key.Line }, hunt, pair.Value, now)).Select(pair => pair.Key.Line);
+        var bear = pointMapObservations.Keys.Concat(manualPointRows.Keys)
+            .Where(key => key.World == origin.World && key.Hunt == hunt.en).Select(key => key.Line).Distinct()
+            .Where(line => PointMapData(origin with { Instance = line }, hunt, now).Current);
         if (PointDatacenter(origin.World) is { } dc && sharedNestPointDocs.TryGetValue(dc, out var doc))
             return bear.Concat(NestSource.Lines(doc, dc, origin, hunt.en, now));
         return bear;
@@ -167,31 +175,36 @@ public sealed partial class Plugin
         return scope with { Instance = KnownPointLines(scope, hunt, DateTimeOffset.UtcNow.ToUnixTimeSeconds()).Order().FirstOrDefault() };
     }
 
-    private double NestKnownDeath(SpawnLocation location, HuntData hunt) => location.Instance == 0
-        ? ScopedPointDeath(location, hunt) : BestPointObservation(location, hunt.en)?.Death ?? 0;
+    private NestSource.Map? CurrentNestMap(SpawnLocation location, HuntData hunt, long seconds, double knownDeath)
+    {
+        if (PointDatacenter(location.World) is not { } dc || !sharedNestPointDocs.TryGetValue(dc, out var doc)) return null;
+        if (nestMaps.TryGetValue(location, out var cached) && cached.Current(seconds, knownDeath)) return cached;
+        try
+        {
+            var nest = NestSource.ParseMap(doc, dc, location, hunt.en, hunt.map, knownDeath, seconds);
+            if (nest != null) nestMaps[location] = nest;
+            return nest;
+        }
+        catch (System.IO.InvalidDataException) { return null; }
+    }
 
     private IReadOnlyList<SpawnMapPoint> ResolveHuntMapPoints(SpawnLocation location, HuntData hunt, DateTimeOffset now, out string source, bool history = false)
     {
-        double death = ScopedPointDeath(location, hunt);
         long seconds = now.ToUnixTimeSeconds();
-        if (BestPointObservation(location, hunt.en) is { } observed
-            && (IsCurrentBear(location, hunt, observed, seconds) || history && observed.Reviewable(seconds, death))
-            && liveMaps.TryGetValue(hunt.en, out var live))
+        var (observed, current, nest) = PointMapData(location, hunt, seconds);
+        bool review = history && observed?.Reviewable(seconds, ScopedPointDeath(location, hunt, seconds)) == true;
+        if (review) nest = null;
+        if ((current || review || nest != null) && liveMaps.TryGetValue(hunt.en, out var live))
         {
-            var explicitMap = SpawnMapPoints.Build(location, hunt.map, live.ids, live.pts, live.bmob, observed.Flags);
-            if (explicitMap.Count != 0) { source = history ? "历史排点" : "熊站排点"; return explicitMap; }
-        }
-        if (!history && PointDatacenter(location.World) is { } dc)
-        {
-            double knownDeath = NestKnownDeath(location, hunt);
-            NestSource.Map? nest = nestMaps.GetValueOrDefault(location);
-            if ((nest == null || !nest.Current(seconds, knownDeath)) && sharedNestPointDocs.TryGetValue(dc, out var doc))
+            var tracker = SpawnMapPoints.Build(location, hunt.map, live.ids, live.pts, live.bmob, current || review ? observed?.Flags : null);
+            if (tracker.Count != 0)
             {
-                nest = NestSource.ParseMap(doc, dc, location, hunt.en, hunt.map, knownDeath, seconds);
-                if (nest != null) nestMaps[location] = nest;
+                if (nest == null) { source = review ? "历史排点" : "熊站排点"; return tracker; }
+                source = current ? "主站绿点（熊站+雀巢）" : "雀巢排点";
+                return SpawnMapPoints.MergeNest(tracker, nest.Points);
             }
-            if (nest?.Current(seconds, knownDeath) == true) { source = "雀巢排点"; return nest.Points; }
         }
+        if (nest != null) { source = "雀巢排点"; return nest.Points; }
         IReadOnlyList<SpawnMapPoint> seed = srankData?.points.TryGetValue(hunt.en, out var geometry) == true
             ? SpawnMapPoints.BuildStatic(location, hunt.en, hunt.map, geometry.ids, geometry.pts, geometry.bm) : [];
         source = "静态候选点";
@@ -215,7 +228,7 @@ public sealed partial class Plugin
 
     private void OpenHuntDetailMap(string en, string world)
     {
-        var hunt = srankData?.data?.hunts.FirstOrDefault(row => row.en == en);
+        var hunt = worldCenters.GetValueOrDefault(world)?.hunts.FirstOrDefault(row => row.en == en);
         if (hunt == null || srankData == null) return;
         if (CurrentSpawnLocation() is { } current && current.World == world && HuntAtLocation(current)?.en == en)
         {

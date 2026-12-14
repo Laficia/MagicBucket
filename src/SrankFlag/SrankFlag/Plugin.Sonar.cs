@@ -274,17 +274,8 @@ public sealed partial class Plugin
 					}
 					double seenAt = hit.SeenAt;
 					double num = ((lastDeath > 0.0) ? Calc(lastDeath, seenAt, huntData.cd, huntData.win).Pct : 0.0);
-					worldDeath.lastDeath = seenAt;
-					worldDeath.isMaint = false;
+					// Keep local chat diagnostics and history separate from the website's timer.
 					double item = Calc(seenAt, seenAt, huntData.cd, huntData.win).Pct;
-					if (huntData.worlds.Length != 0)
-					{
-						double num2 = huntData.worlds.Max((WorldDeath w) => w.lastDeath);
-						if (num2 > huntData.lastDeath)
-						{
-							huntData.lastDeath = num2;
-						}
-					}
 					sonarKills[key] = seenAt;
 					sonarRecent.Insert(0, new SonarKillRecord
 					{
@@ -308,7 +299,7 @@ public sealed partial class Plugin
 					nativeHud?.ForceHistoryRefresh();
 					ClearTriggered(huntData.en, worldDeath.world, "Sonar 击杀播报", seenAt);
 					nativeHud?.ForceMainRefresh();
-					log.Information($"[SrankFlag.Sonar] 实时击杀 {snapshotData.dc}/{worldDeath.world} {huntData.cn}({huntData.en}) lastDeath {lastDeath:0} → {seenAt:0}（+{seenAt - lastDeath:0}s） 概率 {num:0.0}% → {item:0.0}% · 已强制刷新主窗");
+					log.Information($"[SrankFlag.Sonar] 实时击杀 {snapshotData.dc}/{worldDeath.world} {huntData.cn}({huntData.en}) lastDeath {lastDeath:0} → {seenAt:0}（+{seenAt - lastDeath:0}s） 概率 {num:0.0}% → {item:0.0}% · 已记入本地历史，计时跟随主站");
 				}
 			}
 		}
@@ -378,54 +369,6 @@ public sealed partial class Plugin
 		catch (Exception ex)
 		{
 			log.Warning("[SrankFlag.Sonar] 写缓存失败：" + ex.Message);
-		}
-	}
-
-	private void ApplySonarKills()
-	{
-		try
-		{
-			LoadSonarKills();
-			if (sonarKills.Count == 0)
-			{
-				return;
-			}
-			var list = srankData?.dcs;
-			if (list == null || list.Count <= 0)
-			{
-				return;
-			}
-			foreach (SnapshotData item in list)
-			{
-				HuntData[] hunts = item.hunts;
-				foreach (HuntData huntData in hunts)
-				{
-					bool flag = false;
-					WorldDeath[] worlds = huntData.worlds;
-					foreach (WorldDeath worldDeath in worlds)
-					{
-						string key = item.dc + "|" + huntData.en + "|" + worldDeath.world;
-						if (sonarKills.TryGetValue(key, out var value) && value > worldDeath.lastDeath)
-						{
-							worldDeath.lastDeath = value;
-							worldDeath.isMaint = false;
-							flag = true;
-						}
-					}
-					if (flag && huntData.worlds.Length != 0)
-					{
-						double num = huntData.worlds.Max((WorldDeath w) => w.lastDeath);
-						if (num > huntData.lastDeath)
-						{
-							huntData.lastDeath = num;
-						}
-					}
-				}
-			}
-		}
-		catch (Exception ex)
-		{
-			log.Warning("[SrankFlag.Sonar] 回放本地击杀缓存失败：" + ex.Message);
 		}
 	}
 

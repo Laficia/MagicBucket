@@ -1,23 +1,65 @@
 # 魔法水桶
 
-《最终幻想 XIV》国服的卫月 S 怪计时与触发助手。可查看四大区开闸、条件订阅、地图点位和尝试记录。
+《最终幻想 XIV》国服卫月插件。在一张看板上跨区查 S 怪开闸时间、订阅触发条件、查看本轮剩余绿点。支持豆豆柴、陆行鸟、莫古力和猫小胖，覆盖 **28 个服务器、47 种 S 怪**。
 
-## 安装
+[使用指南](docs/USER_GUIDE.zh-CN.md) · [Srank 网页看板](https://119.29.119.179/srank/) · [最新发行包](https://github.com/Laficia/MagicBucket/releases/latest)
 
-在卫月的「设置 → 第三方插件库」添加以下地址，刷新后搜索 **魔法水桶**。
+## 安装与换源
+
+1. 打开卫月的「设置 → 第三方插件库」，添加下面的订阅地址并保存。
+2. 刷新插件列表，搜索 **魔法水桶** 并安装。
+3. 在游戏聊天框输入 `/水桶` 或 `/srankflag` 打开主窗。
 
 ```text
 https://raw.githubusercontent.com/Laficia/DalamudPlugins/main/pluginmaster.json
 ```
 
-旧订阅和单插件订阅现仅显示迁移提示。已安装的插件可以继续使用。请先添加主库并刷新，再停用旧订阅。如安装来源仍为旧地址，请先备份并保留配置，再从主库重装。详见[换源步骤](https://github.com/Laficia/DalamudPlugins/blob/main/MIGRATION.md)。安装后输入 `/水桶` 或 `/srankflag` 打开主窗口。
+**从旧订阅迁移**　旧库和单插件订阅目前只显示迁移提示。已安装的插件可以继续使用。先添加上面的主库并刷新，再停用旧订阅。如果安装来源仍是旧地址，请先备份配置，卸载时保留配置，再从主库重装。详见[换源步骤](https://github.com/Laficia/DalamudPlugins/blob/main/MIGRATION.md)。
 
-[使用指南](docs/USER_GUIDE.zh-CN.md) · [下载安装包](https://github.com/Laficia/MagicBucket/releases/latest)
+## 从看板到踩点
 
-## 开发与来源
+| 想做什么 | 在游戏里怎么操作 |
+| --- | --- |
+| 同时看多个大区 | 在主看板勾选想看的大区，也可以点「全区」一键全选，或点「仅本区」只看角色所在大区。插件会记住你的选择。 |
+| 找已开闸的 S | 勾选「开闸」，按版本筛选。右键「服务器」或「怪名」表头可进一步筛选。取消勾选可看冷却倒计时。 |
+| 等天气、艾欧泽亚时间或月相 | 右键怪物查看详情，把目标服加入悬浮窗。各服开闸时间和触发条件时间分开显示。 |
+| 查剩余点位 | 打开点位图，核对服务器和分线。点击圆点可插旗，点「获取最新排点」可刷新。 |
+| 记录触发尝试 | 打开「触发助手」查看施工计数、记录尝试。计数和记录跟随角色所在的服务器、地图及分线切换。 |
+
+### v1.2.14.13 的四区数据
+
+四大区的计时、触发看板和绿点排点统一从 [Srank 主站](https://119.29.119.179/srank/)读取。插件自动刷新已勾选的大区、角色所在大区和悬浮窗关注的大区。计时跟随主站选用的数据源，缺少有效计时时显示「待确认」。
+
+点位图合并熊站和雀巢对**同一服务器、同一只 S、同一分线、同一轮次**的排除记录。**绿点**仍可尝试，**红点**已排除，**灰点**仅供静态参考。绿点表示可能的刷新位置，不能保证怪物会在该点出现。详见[绿点排点规则](docs/HuntPointCoverage.md)。
+
+## 常用指令
+
+| 指令 | 用途 |
+| --- | --- |
+| `/水桶 dc 莫古力` | 切换大区，末尾可换成其他大区名 |
+| `/水桶 dc 豆豆柴 莫古力` | 同时查看豆豆柴和莫古力 |
+| `/水桶 dc 全部` · `/水桶 dc 本区` | 显示全部大区或只看角色所在大区 |
+| `/水桶 refresh` | 手动刷新看板 |
+| `/水桶 conditions` · `/水桶 watch` | 打开条件订阅或切换订阅悬浮窗 |
+| `/水桶 助手` · `/水桶 点位` | 打开触发助手或点位页 |
+| `/水桶 雀巢` | 点位图打开时查所选服线的雀巢排点，关闭时查雀巢计时 |
+| `/水桶 history` · `/水桶 settings` | 查看历史或调整设置 |
+
+## 联机与隐私
+
+触发助手默认在角色登录后连接共享服务。输入 `/水桶 联机`，点击「关闭水桶联机」即可停用。检测到原版 S 怪触发小助手已加载时，魔法水桶会暂停自己的联机。
+
+联机服务会收到角色名、原服，以及支持地图的施工服务器、地图、分线和新增计数。手工补数、离线记录和施工页的尝试记录保存在本机。在联机页上报尝试成功或失败时，需要再次点击确认。
+
+<details>
+<summary>本地构建与发布</summary>
 
 使用 .NET 10 SDK 和国服 Dalamud API 15。运行 `./build-local.ps1` 生成开发插件，运行 `./build-release.ps1` 生成发布包与 SHA-256 校验文件。SDK 不在默认位置时，使用脚本参数 `-DalamudLibPath`。
 
-确认安装包可下载后，在发行目录的 `release-manifest.json` 中补充更新说明，用它更新 `Laficia/DalamudPlugins` 的 `plugins/SrankFlag/manifest.json`，再在主库运行 `scripts/Sync-Feeds.ps1` 生成正式订阅。本仓库根目录的 `repo.json` 仅用于迁移提示，请保留原文件。
+确认安装包可下载后，在发行目录的 `release-manifest.json` 中核对更新说明，用它更新 `Laficia/DalamudPlugins` 的 `plugins/SrankFlag/manifest.json`，再在主库运行 `scripts/Sync-Feeds.ps1` 生成正式订阅。本仓库根目录的 `repo.json` 仅用于迁移提示，请保留原文件。
 
-本仓库基于 [MiSaKaQAQ/MagicBucket v1.2.13](https://github.com/MiSaKaQAQ/MagicBucket/releases/tag/v1.2.13) 发布包恢复。这里的工程由反编译后修复整理，插件清单保留原作者 `hunhuan`。依赖与原始声明见 [第三方来源说明](THIRD-PARTY-NOTICES.md)。
+</details>
+
+## 项目来源与许可
+
+魔法水桶原作者为 `hunhuan`。本仓库从 [MiSaKaQAQ/MagicBucket v1.2.13](https://github.com/MiSaKaQAQ/MagicBucket/releases/tag/v1.2.13) 发布包反编译后修复整理，保留原作者署名，未为上游代码另行声明许可证。依赖、参考项目和许可声明见[第三方来源说明](THIRD-PARTY-NOTICES.md)。

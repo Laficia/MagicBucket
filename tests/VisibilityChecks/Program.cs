@@ -65,6 +65,28 @@ try
     Check(filters.WorldCount == 0 && !filters.OnlyOpen && filters.Search == "sAfAt" && filters.PatchChecked("HW"), "Empty selection, patch, text and gate survive switching and restart");
     filters.Load(JsonSerializer.Deserialize<DcFilter>("""{"worldsSet":true,"worlds":["水晶塔","不存在"],"patches":null,"search":null}"""), available);
     Check(filters.WorldCount == 1 && filters.IncludesWorld("水晶塔") && filters.PatchChecked("ALL") && filters.Search == "", "Migrate old filters and ignore worlds in a different DC");
+    string[] dcs = ["豆豆柴", "莫古力", "猫小胖", "陆行鸟"];
+    var first = BoardDcs.Restore(dcs, null, "陆行鸟");
+    Check(first.SequenceEqual(["陆行鸟"]), "Old single DC prefs must still load");
+    var both = BoardDcs.Toggle(dcs, first, "豆豆柴");
+    Check(both.SequenceEqual(["豆豆柴", "陆行鸟"]), "Add a second DC without replacing the first");
+    Check(BoardDcs.Toggle(dcs, both, "陆行鸟").SequenceEqual(["豆豆柴"]), "Remove a DC");
+    Check(BoardDcs.Toggle(dcs, first, "陆行鸟").SequenceEqual(first), "Keep at least one DC selected");
+    Check(BoardDcs.Restore(dcs, JsonSerializer.Deserialize<string[]>(JsonSerializer.Serialize(both)), "莫古力").SequenceEqual(both), "Restore the whole selection");
+    Check(BoardDcs.Restore(dcs, ["已撤销", "豆豆柴", "豆豆柴"], "莫古力").SequenceEqual(["豆豆柴"]), "Ignore invalid saved DCs and duplicates");
+    Check(BoardDcs.Parse(dcs, ["全区"], null).SequenceEqual(dcs) && BoardDcs.Parse(dcs, ["ALL"], null).SequenceEqual(dcs), "Select all four");
+    Check(BoardDcs.Parse(dcs, ["CURRENT"], "猫小胖").SequenceEqual(["猫小胖"]), "Only the local DC");
+    Check(BoardDcs.Parse(dcs, ["CURRENT"], null).Length == 0 && BoardDcs.Parse(dcs, ["豆豆柴", "未知"], null).Length == 0, "Reject unavailable or invalid commands atomically");
+    Check(BoardDcs.Parse(dcs, ["陆行鸟、豆豆柴"], null).SequenceEqual(both) && BoardDcs.Parse(dcs, ["豆豆柴", "陆行鸟"], null).SequenceEqual(both), "Multi-DC commands have stable keys");
+    string[] servers = Enumerable.Range(1, 28).Select(i => "服" + i).ToArray();
+    filters.Load(null, servers);
+    filters.ToggleWorld(servers[27]);
+    var multi = filters.Capture();
+    Check(filters.WorldCount == 27 && !filters.IncludesWorld(servers[27]), "The 28th server is independently selectable");
+    filters.Load(multi, servers[..5]);
+    Check(filters.WorldCount == 5 && !filters.IncludesWorld(servers[6]), "Deselecting a DC cannot leak hidden worlds");
+    filters.Load(multi, servers);
+    Check(filters.WorldCount == 27 && !filters.IncludesWorld(servers[27]), "Restore a multi-DC world selection");
     Plugin.CheckPresentation(Check);
     Console.WriteLine($"PASS: {checks} visibility persistence and presentation lifecycle checks.");
 }

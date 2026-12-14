@@ -17,6 +17,10 @@ public sealed partial class Plugin
 		public string dc { get; set; } = "";
 
 		public double snapshot { get; set; }
+		internal bool Fetching;
+		internal bool RefreshIncomplete;
+		internal DateTime LastFetch;
+		internal string RefreshStatus = "等待主站刷新";
 
 		public string[] worlds { get; set; } = Array.Empty<string>();
 
@@ -58,8 +62,8 @@ public sealed partial class Plugin
 
 		public double lastDeath { get; set; }
 		public bool isMaint { get; set; }
-		internal bool UseNestTimer { get; set; }
-		internal NestSource.Timer? NestTimer { get; set; }
+		internal double VerifiedAt;
+		internal MainSiteTimers.Row Timer;
 	}
 
 	private sealed class PointSet
@@ -112,36 +116,28 @@ public sealed partial class Plugin
 	private string dataError = "";
 
 	private string currentDc = "";
+	private string[] availableDcs = [];
+	private string[] selectedDcs = [];
+	private SnapshotData[] boardCenters = [];
+	private string[] boardWorlds = [];
+	private string boardFilterKey = "";
+	private string BoardLabel => selectedDcs.Length <= 1 ? currentDc : selectedDcs.Length == availableDcs.Length ? "全部大区" : $"{selectedDcs.Length} 个大区";
 
 	private DataFile? srankData;
 
-	private const string LiveApi = "http://119.29.119.179/api/live?dc=";
-
-	private readonly Dictionary<string, DateTime> lastBearFetchByDc = new(StringComparer.Ordinal);
-
-	private static readonly Lazy<HttpClient> BearHttp = new Lazy<HttpClient>(() =>
+	private static readonly Lazy<HttpClient> BearHttp = new(() =>
 	{
-		HttpClient httpClient = new HttpClient();
-		httpClient.Timeout = TimeSpan.FromSeconds(20L);
-		httpClient.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36");
-		httpClient.DefaultRequestHeaders.TryAddWithoutValidation("Referer", "https://tracker.beartoolkit.com/srank");
-		return httpClient;
+		var client = new HttpClient(new SocketsHttpHandler
+		{
+			UseCookies = false,
+			AllowAutoRedirect = false,
+			AutomaticDecompression = DecompressionMethods.All
+		}) { Timeout = TimeSpan.FromSeconds(20), MaxResponseContentBufferSize = 8 * 1024 * 1024 };
+		client.DefaultRequestHeaders.UserAgent.ParseAdd("SrankFlag/" + typeof(Plugin).Assembly.GetName().Version);
+		return client;
 	});
-	private readonly Lazy<BearBulkClient> bearBulk = new(() => new());
 
-	private bool pendingMainSiteRefresh;
-
-	private DateTime lastPublicBearFetchUtc, publicBearFailureUntilUtc;
-	private readonly Dictionary<string, DateTime> lastPublicBearFetchByDc = new(StringComparer.Ordinal);
-
-	private bool bearFetching;
-	private CancellationTokenSource? bearRequest;
-	private int bearRequestGeneration;
-	private bool bearNotify;
-
-	private string bearStatus = "尚未拉取";
-
-	private const string RestartApi = "http://119.29.119.179/api/restart";
+	private const string RestartApi = "https://119.29.119.179/api/restart";
 
 	private double restartAt;
 
@@ -171,35 +167,12 @@ public sealed partial class Plugin
 
 	private string BearCachePath => Path.Combine(pluginDirectory, "srank_live.json");
 
-	private (string State, double Eta, double Pct, double OpensAt) CalcState(HuntData h, WorldDeath world, long now)
-	{
-		double restart = MainSiteWorld(world.world) ? Volatile.Read(ref restartAt) : 0;
-		double latest = Math.Max(world.lastDeath, restart);
-		if (world.UseNestTimer)
-		{
-			if (world.NestTimer is { } timer && timer.Current(now))
-			{
-				if (!timer.HasNewerRecord(latest))
-				{
-					var gate = HuntWindowDisplay.CalculateWindow(timer.OpensAt, timer.EndsAt, now);
-					return (gate.State, gate.Eta, gate.Pct, timer.OpensAt);
-				}
-			}
-			else
-			{
-				string? dcName = PointDatacenter(world.world);
-				if (dcName == null || !sonarKills.TryGetValue(dcName + "|" + h.en + "|" + world.world, out double sonar) ||
-					!SpawnMapPoints.Fresh(sonar, now, 0, 86400)) return ("unknown", 0, 0, 0);
-				latest = Math.Max(sonar, restart);
-			}
-		}
-		if (latest <= 0) return ("unknown", 0, 0, 0);
-		bool maintenance = (restart > 0 && restart == latest) || (world.isMaint && world.lastDeath == latest);
-		double cooldown = maintenance && h.mt.Length >= 1 ? h.mt[0] : h.cd;
-		double window = maintenance && h.mt.Length >= 2 ? h.mt[1] : h.win;
-		var state = Calc(latest, now, cooldown, window);
-		return (state.State, state.Eta, state.Pct, HuntWindowDisplay.OpenAt(latest, cooldown));
-	}
+	private static bool HasSiteTimer(WorldDeath world, long now) =>
+		world.Timer.Anchor > 0 && MainSiteTimers.Fresh(world.VerifiedAt, world.Timer.HasWindow, now);
+
+	// Bundled data and legacy disk caches are history only, never proof of an open window.
+	private (string State, double Eta, double Pct, double OpensAt) CalcState(HuntData h, WorldDeath world, long now) =>
+		world.Timer.Gate(world.VerifiedAt, now, Volatile.Read(ref restartAt), h.cd, h.win, h.mt);
 
 	private static void EnsureMaintPairs(SnapshotData center)
 	{
@@ -247,9 +220,11 @@ public sealed partial class Plugin
 			dataError = "";
 			if (file.data.snapshot <= 0)
 				file.data.snapshot = new DateTimeOffset(File.GetLastWriteTimeUtc(text)).ToUnixTimeSeconds();
-			ApplyFilter(currentDc, file.data);
+			availableDcs = file.dcs.Select(center => center.dc).Where(BearRefreshPolicy.UsesMainSite).Distinct().ToArray();
+			if (availableDcs.Length == 0) throw new InvalidDataException("数据文件不含支持的大区");
+			SetBoardCenters(file, BoardDcs.Restore(availableDcs, prefs.selectedDcs, currentDc));
 			MergeBearCache();
-			ApplySonarKills();
+			LoadSonarKills();
 			LoadTriggered();
 			SweepTriggeredByDeath();
 		}
@@ -260,47 +235,56 @@ public sealed partial class Plugin
 		}
 	}
 
-	private void SelectDc(string dc)
+	private void SetBoardCenters(DataFile file, string[] names)
 	{
-		if (srankData?.dcs is not { Count: > 0 } list) return;
-		var snapshotData = list.FirstOrDefault(x => x.dc == dc) ?? list[0];
-		if (srankData.data != snapshotData)
-		{
-			if(bearFetching&&bearNotify)Print($"已取消 {currentDc} 的手动刷新（切换大区）。");
-			bearNotify=false;
-			CaptureFilter();
-			srankData.data = snapshotData;
-			currentDc = snapshotData.dc;
-			ApplyFilter(snapshotData.dc, snapshotData);
-			bearStatus = "尚未拉取";
-			bearRequestGeneration++;
-			bearRequest?.Cancel();
-			bearRequest?.Dispose();
-			bearRequest=null;
-			bearFetching=false;
-			pendingMainSiteRefresh = BearRefreshPolicy.UsesMainSite(currentDc);
-			try
-			{
-				File.WriteAllText(Path.Combine(pluginDirectory, "dc.txt"), snapshotData.dc);
-			}
-			catch
-			{
-			}
-			SavePrefs();
-			if (pendingMainSiteRefresh)
-			{
-				bearStatus = "等待主站刷新";
-				MaybeStartBearFetch(force: true);
-			}
-			else
-			{
-				bearStatus = "当前大区数据需手动刷新";
-			}
-			Print((currentDc == "豆豆柴") ? $"已切换到 {snapshotData.dc}（{snapshotData.worlds.Length} 个服 · {snapshotData.hunts.Length} 只 S）" : $"已切换到 {snapshotData.dc}（{snapshotData.worlds.Length} 个服 · {snapshotData.hunts.Length} 只 S）；该大区数据来自公开熊站，请点右上角「刷新」手动拉取");
-		}
+		selectedDcs = names;
+		boardFilterKey = string.Join("+", names);
+		boardCenters = file.dcs.Where(dc => names.Contains(dc.dc)).ToArray();
+		boardWorlds = boardCenters.SelectMany(dc => dc.worlds).Distinct(StringComparer.Ordinal).ToArray();
+		// Viewing several DCs never expands the automatic travel queue to other DCs.
+		file.data = boardCenters.FirstOrDefault(dc => dc.dc == currentDc) ?? boardCenters.First();
+		currentDc = file.data.dc;
+		ApplyFilter();
+		mainExpandedKey = mainSelectedKey = "";
+		lastConditionBuildUtc = DateTime.MinValue;
 	}
 
-	private long nextRefreshCheck;
+	private void SelectDc(string choice)
+	{
+		if (choice is "ALL" or "CURRENT") SelectBoard([choice]);
+		else SelectBoard(BoardDcs.Toggle(availableDcs, selectedDcs, choice));
+	}
+
+	private void SelectBoard(string[] args)
+	{
+		if (srankData == null) return;
+		var local = worldCenters.GetValueOrDefault(CurrentWorldName())?.dc;
+		var names = BoardDcs.Parse(availableDcs, args, local);
+		if (names.Length == 0)
+		{
+			Print(args.Length == 1 && args[0] is "CURRENT" or "本区" or "仅本区"
+				? "暂时无法识别角色所在大区，已保留原选择。"
+				: "用法：/水桶 dc 豆豆柴 莫古力，也可输入 /水桶 dc 全部 或 /水桶 dc 本区。");
+			return;
+		}
+		if (names.SequenceEqual(selectedDcs)) return;
+		CaptureFilter();
+		SetBoardCenters(srankData, names);
+		try { File.WriteAllText(Path.Combine(pluginDirectory, "dc.txt"), currentDc); }
+		catch (Exception ex) { log.Debug(ex, "[SrankFlag] 无法写入旧版大区设置"); }
+		SavePrefs();
+		foreach (var center in boardCenters) MaybeStartBearFetch(force: true, center: center);
+		MaybeFetchRelay(force: true);
+		Print($"已选择 {string.Join("、", names)}（共 {boardWorlds.Length} 服）");
+	}
+
+	private void RefreshSelectedTimers(bool nestOnly = false)
+	{
+		foreach (var center in boardCenters)
+			MaybeStartBearFetch(force: true, notify: true, nestOnly: nestOnly, center: center);
+	}
+
+	private long nextRefreshCheck, nextBackgroundCheck;
 
 	private void TickRefresh()
 	{
@@ -310,7 +294,20 @@ public sealed partial class Plugin
 		nextRefreshCheck = now + 500;
 		if (BearRefreshPolicy.UsesMainSite(currentDc))
 		{
-			MaybeStartBearFetch(force: false);
+			foreach (var center in boardCenters) MaybeStartBearFetch(force: false, center: center);
+			if (now >= nextBackgroundCheck)
+			{
+				nextBackgroundCheck = now + 5000;
+				// A pinned condition or the in-game map can belong to a different DC.
+				if (worldCenters.TryGetValue(CurrentWorldName(), out var local) && !boardCenters.Contains(local))
+					MaybeStartBearFetch(force: false, center: local);
+				if (prefs.watchedWorlds != null)
+					foreach (var pins in prefs.watchedWorlds.Values)
+						if (pins != null)
+							foreach (string world in pins)
+								if (!string.IsNullOrEmpty(world) && worldCenters.TryGetValue(world, out var pinned) && !boardCenters.Contains(pinned))
+									MaybeStartBearFetch(force: false, center: pinned);
+			}
 			MaybeRefreshRestart(force: false);
 		}
 		MaybeStartPointsFetch(force: false);
@@ -320,9 +317,10 @@ public sealed partial class Plugin
 	private void RefreshFromWindow()
 	{
 		if (srankData?.data == null) LoadSrankData();
-		MaybeStartBearFetch(force: true, notify: true);
+		RefreshSelectedTimers();
 		MaybeStartPointsFetch(force: true);
 		MaybeRefreshRestart(force: true);
+		MaybeFetchRelay(force: true);
 		InvalidateClassicMain();
 		nativeHud?.ForceMainRefresh();
 	}
@@ -345,7 +343,8 @@ public sealed partial class Plugin
 			using var data = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false));
 			if (data.RootElement.TryGetProperty("restartAt", out var value) && value.ValueKind == JsonValueKind.Number
 				&& value.TryGetDouble(out var timestamp)
-				&& double.IsFinite(timestamp) && !token.IsCancellationRequested)
+				&& double.IsFinite(timestamp) && timestamp >= 0 && timestamp <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 5
+				&& !token.IsCancellationRequested)
 				Volatile.Write(ref restartAt, Math.Max(timestamp, 0));
 		}
 		catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -355,181 +354,92 @@ public sealed partial class Plugin
 		}
 	}
 
-	private void MaybeStartBearFetch(bool force, bool notify = false, bool nestOnly = false)
+	private void MaybeStartBearFetch(bool force, bool notify = false, bool nestOnly = false, SnapshotData? center = null)
 	{
-		if (bearFetching)
-		{
-			if (notify) Print($"{currentDc} 正在刷新，请稍候。");
-			return;
-		}
-		var target = srankData?.data;
-		if (target == null || target.hunts.Length == 0 || target.worlds.Length == 0)
+		var target = center ?? srankData?.data;
+		if (target == null || target.hunts.Length == 0 || target.worlds.Length == 0 || !BearRefreshPolicy.UsesMainSite(target.dc))
 		{
 			if (notify) Print("暂无可刷新的狩猎数据。");
 			return;
 		}
-		string dc = target.dc;
-		bool mainSite = BearRefreshPolicy.UsesMainSite(dc);
-		DateTime now = DateTime.UtcNow;
-		bool sharedOnly = nestOnly || BearRefreshPolicy.UseSharedDuringBackoff(dc, force, now, publicBearFailureUntilUtc);
-		if ((mainSite || sharedOnly) && !BearRefreshPolicy.CanStart(dc, force || (mainSite && pendingMainSiteRefresh), now - lastBearFetchByDc.GetValueOrDefault(dc)))
+		if (target.Fetching)
 		{
-			if (notify) Print("刷新间隔至少 10 秒，请稍后重试。");
+			if (notify) Print($"{target.dc} 正在刷新，请稍候。");
 			return;
 		}
-		if (!mainSite && !sharedOnly)
+		var now = DateTime.UtcNow;
+		if (!BearRefreshPolicy.CanStart(target.dc, force, now - target.LastFetch))
 		{
-			if (!force) return;
-			DateTime next = BearRefreshPolicy.NextPublicRefresh(lastPublicBearFetchUtc,
-				lastPublicBearFetchByDc.GetValueOrDefault(dc), publicBearFailureUntilUtc);
-			if (now < next)
-			{
-				if (notify) Print($"公开熊站已启用访问间隔，请在 {Math.Ceiling((next - now).TotalSeconds)} 秒后刷新 {dc}。当前显示缓存。");
-				return;
-			}
-			lastPublicBearFetchUtc = lastPublicBearFetchByDc[dc] = now;
+			if (notify) Print("同一大区刷新间隔至少 10 秒，请稍后重试。");
+			return;
 		}
 
-		bearRequest?.Dispose();
-		var request = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
-		request.CancelAfter(TimeSpan.FromSeconds(45));
-		bearRequest = request;
-		CancellationToken token = request.Token;
-		int generation = ++bearRequestGeneration;
-		bearFetching = true;
-		bearNotify = notify;
-		lastBearFetchByDc[dc] = now;
-		pendingMainSiteRefresh = false;
-		string origin = sharedOnly ? "雀巢" : mainSite ? "主站" : "公开熊站";
-		bearStatus = origin + "加载中…";
-		if (notify) Print($"开始刷新 {dc} · {origin}，完成后会提示。");
-		log.Information($"[SrankFlag.Bear] 开始加载：{dc} · {origin}");
-
-		var hunts = target.hunts.Select(hunt => hunt.en).Where(en => !string.IsNullOrWhiteSpace(en)).Distinct().ToArray();
-		var elapsed = System.Diagnostics.Stopwatch.StartNew();
+		target.Fetching = true;
+		target.LastFetch = now;
+		target.RefreshStatus = nestOnly ? "主站 · 雀巢加载中…" : "Srank 主站加载中…";
+		if (notify) Print($"开始刷新 {target.dc} · {target.RefreshStatus}");
+		var token = cts.Token;
 		_ = Task.Run(async () =>
 		{
-			var times = new Dictionary<string, double>(StringComparer.Ordinal);
-			var maintenance = new Dictionary<string, double>(StringComparer.Ordinal);
-			var traffic = new BearTraffic();
-			Dictionary<string, NestSource.Timer>? nestTimers = null;
+			var elapsed = System.Diagnostics.Stopwatch.StartNew();
+			MainSiteTimers? result = null;
 			string? error = null;
-			bool failed = false;
 			try
 			{
-				if (!sharedOnly && !mainSite)
+				var hunts = target.hunts.Select(h => h.en).ToArray();
+				if (nestOnly)
 				{
-					using var bearTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-					bearTimeout.CancelAfter(TimeSpan.FromSeconds(30));
-					var timers = await bearBulk.Value.FetchAsync(hunts, target.worlds, bearTimeout.Token, traffic).ConfigureAwait(false);
-					foreach (var (key, timer) in timers)
+					// Explicit /水桶 雀巢 also reads a snapshot hosted by Srank.
+					using var document = await NestSource.Fetch(target.dc, token).ConfigureAwait(false);
+					var timers = NestSource.Timers(document.RootElement, target.dc, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+					var rows = new Dictionary<string, MainSiteTimers.Row>(StringComparer.Ordinal);
+					foreach (string world in target.worlds)
+					foreach (string hunt in hunts)
 					{
-						times[key] = timer.Timestamp;
-						if (timer.Maintenance) maintenance[key] = timer.Timestamp;
+						string key = hunt + "|" + world;
+						if (timers.TryGetValue(key, out var timer))
+							rows[key] = new(timer.Anchor, timer.Maintenance, timer.OpensAt, timer.EndsAt);
 					}
+					if (rows.Count == 0) throw new InvalidDataException("暂无有效雀巢计时");
+					result = new(timers.Values.First().Observed, true, rows);
 				}
-				else if (!sharedOnly)
+				else
 				{
-					using var response = await BearHttp.Value.GetAsync(LiveApi + Uri.EscapeDataString(dc), token).ConfigureAwait(false);
-					response.EnsureSuccessStatusCode();
-					using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false));
-					var root = document.RootElement;
-					if (BearRefreshPolicy.IsFreshMainSite(root, dc, DateTimeOffset.UtcNow.ToUnixTimeSeconds()) &&
-						root.TryGetProperty("live", out var live) && live.ValueKind == JsonValueKind.Object)
-					{
-						foreach (var world in live.EnumerateObject())
-						{
-							if (!target.worlds.Contains(world.Name) || world.Value.ValueKind != JsonValueKind.Object) continue;
-							foreach (var hunt in world.Value.EnumerateObject())
-							{
-								var latest = BearRefreshPolicy.MainSiteLatest(hunt.Value);
-								if (latest.Timestamp <= 0) continue;
-								string key = hunt.Name + "|" + world.Name;
-								times[key] = latest.Timestamp;
-								if (latest.Maintenance) maintenance[key] = latest.Timestamp;
-							}
-						}
-					}
+					result = await MainSiteTimers.Fetch(BearHttp.Value, target.dc, target.worlds, hunts, token).ConfigureAwait(false);
 				}
 			}
-			catch (OperationCanceledException) when (token.IsCancellationRequested)
-			{
-				error = "请求已取消或超时";
-			}
-			catch (Exception ex)
-			{
-				failed = true;
-				error = ex is HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } ? "公开熊站限流" : ex.Message;
-			}
-			bool useNest = sharedOnly || !times.Values.Any(value => value > 0);
-			if (useNest && !token.IsCancellationRequested)
-			{
-				origin = "雀巢";
-				times.Clear();
-				maintenance.Clear();
-				try
-				{
-					using var document = await NestSource.Fetch(dc, token).ConfigureAwait(false);
-					nestTimers = NestSource.Timers(document.RootElement, dc, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-					foreach (var (key, timer) in nestTimers)
-						if (!timer.Maintenance) times[key] = timer.Death;
-					if (nestTimers.Count > 0) error = null;
-				}
-				catch (OperationCanceledException) { error = "请求已取消或超时"; }
-				catch (Exception) { error = "无法读取雀巢快照"; }
-			}
-			if (!cts.IsCancellationRequested)
-			{
-				_ = framework.RunOnTick(() =>
-					{
-						if (cts.IsCancellationRequested) return;
-						if (!mainSite && !sharedOnly && failed)
-						{
-							TimeSpan cooldown = BearRefreshPolicy.PublicFailureInterval;
-							if (traffic.RetryAfter > cooldown) cooldown = traffic.RetryAfter.Value;
-							DateTime until = DateTime.UtcNow + cooldown;
-							if (until > publicBearFailureUntilUtc) publicBearFailureUntilUtc = until;
-						}
-						if (!mainSite && !sharedOnly)
-							log.Information($"[SrankFlag.Bear] 公开熊站用量：{dc} · 会话 GET {traffic.SessionRequests} · 批量 POST {traffic.TimerRequests} · 逐条 0 · 请求正文 {traffic.UploadBytes} B · 响应解压后正文 {traffic.DecodedBytes} B");
-						if (generation != bearRequestGeneration) return;
-						bearFetching = false;
-						bearNotify = false;
+			catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+			catch (OperationCanceledException) { error = "主站请求超时"; }
+			catch (Exception ex) { error = ex.Message; }
+			if (token.IsCancellationRequested) return;
 
-						bool keepNestCache = useNest && nestTimers is not { Count: > 0 };
-						long receivedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-						int cached = 0;
-						foreach (var hunt in target.hunts)
-							foreach (var world in hunt.worlds)
-							{
-								if (keepNestCache && world.UseNestTimer && world.NestTimer?.Current(receivedAt) == true)
-								{
-									cached++;
-									continue;
-								}
-								world.UseNestTimer = useNest;
-								world.NestTimer = nestTimers?.GetValueOrDefault(hunt.en + "|" + world.world);
-							}
-						if (times.Count > 0) ApplyBearResult(times, target, !useNest, maintenance,
-							useNest ? HistorySource.Nest : mainSite ? HistorySource.MainSite : HistorySource.Bear);
-						if (nestTimers is { Count: > 0 }) target.snapshot = nestTimers.Values.Max(timer => timer.Observed);
-						InvalidateClassicMain();
-						int records = useNest ? nestTimers?.Count ?? 0 : times.Values.Count(value => value > 0);
-						bool partial = records > 0 && (useNest ? records : times.Count) < hunts.Length * target.worlds.Length;
-						string missing = useNest ? " · 缺失项待确认" : " · 缺失项沿用缓存";
-						bearStatus = cached > 0 ? $"{origin}刷新失败 · 沿用 {cached} 条有效缓存"
-							: records == 0 ? $"{origin}暂无可用计时 · 开闸状态待确认"
-							: $"{origin}已加载 {records} 条记录" + (partial ? missing : "");
-						log.Information($"[SrankFlag.Bear] 加载结束：{dc} · {origin} · {records} 条 · {elapsed.ElapsedMilliseconds}ms" + (error == null ? "" : " · " + error));
-						if (notify)
-						{
-							string outcome = cached > 0 ? $"刷新未取得新数据，沿用 {cached} 条有效缓存" : records == 0 ? "刷新未取得新数据" : partial ? "刷新部分完成" : "刷新完成";
-							Print($"{outcome}：{dc} · {origin} · {records} 条有效记录 · 耗时 {elapsed.Elapsed.TotalSeconds:F1} 秒"
-								+ (partial ? missing : "") + (error == null ? "" : " · " + error));
-						}
-						nativeHud?.ForceMainRefresh();
-					});
-			}
+			_ = framework.RunOnTick(() =>
+			{
+				// Every request belongs to its original DC, even after a rapid switch.
+				if (token.IsCancellationRequested || srankData?.dcs.Contains(target) != true) return;
+				target.Fetching = false;
+				target.RefreshIncomplete = result == null || result.Rows.Count < target.worlds.Length * target.hunts.Length;
+				string origin = nestOnly || result?.Nest == true ? "主站 · 雀巢" : "Srank 主站";
+				if (result == null)
+				{
+					long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+					int cached = target.hunts.Sum(h => h.worlds.Count(w => HasSiteTimer(w, now)));
+					target.RefreshStatus = origin + "刷新失败" + (cached > 0 ? $" · 沿用 {cached} 条有效缓存" : " · 待确认");
+					log.Warning($"[SrankFlag] {target.dc} · {target.RefreshStatus} · {error}");
+				}
+				else
+				{
+					ApplyBearResult(result, target);
+					int count = result.Rows.Count;
+					int missing = target.hunts.Length * target.worlds.Length - count;
+					target.RefreshStatus = count == 0 ? "主站暂无可用计时 · 待确认" :
+						$"{origin} · {count} 条" + (missing > 0 ? $" · {missing} 条待确认" : "");
+				}
+				if (notify) Print($"{target.dc} · {target.RefreshStatus} · 耗时 {elapsed.Elapsed.TotalSeconds:F1} 秒");
+				InvalidateClassicMain();
+				lastConditionBuildUtc = DateTime.MinValue;
+				nativeHud?.ForceMainRefresh();
+			});
 		});
 	}
 
@@ -662,44 +572,45 @@ public sealed partial class Plugin
 		return list.ToArray();
 	}
 
-	private void ApplyBearResult(IReadOnlyDictionary<string, double> timers, SnapshotData target, bool authoritative,
-		IReadOnlyDictionary<string, double> maintenance, HistorySource source)
+	private void ApplyBearResult(MainSiteTimers timers, SnapshotData target)
 	{
 		using var historyBatch = history?.DeferWrites();
 		using var triggerBatch = triggerWrites.Defer();
-		var killed = new HashSet<string>(StringComparer.Ordinal);
+		var source = timers.Nest ? HistorySource.Nest : HistorySource.MainSite;
 		long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-		int matched = 0;
+		bool dirty = false;
 		foreach (var hunt in target.hunts)
 		{
 			bool changed = false;
 			foreach (var death in hunt.worlds)
 			{
 				string key = TrigKey(hunt.en, death.world);
-				if (!timers.TryGetValue(key, out var reported) || !double.IsFinite(reported) || reported < 0) continue;
-				matched++;
-				sonarKills.TryGetValue(target.dc + "|" + key, out var sonar);
-				double latest = BearRefreshPolicy.ResolveDeath(death.lastDeath, reported, sonar, authoritative);
-				if (authoritative || latest == reported)
-					death.isMaint = latest == reported && maintenance.TryGetValue(key, out var at) && at == latest;
-				if (latest == death.lastDeath) continue;
-
-				bool newer = latest > death.lastDeath;
-				death.lastDeath = latest;
+				if (!timers.Rows.TryGetValue(key, out var row))
+				{
+					// A partial or unavailable snapshot must not turn missing rows green.
+					death.VerifiedAt = 0;
+					death.Timer = default;
+					continue;
+				}
+				death.Timer = row;
+				death.VerifiedAt = timers.Observed;
+				if (death.lastDeath == row.Anchor && death.isMaint == row.Maintenance) continue;
+				bool newer = row.Anchor > death.lastDeath;
+				death.lastDeath = row.Anchor;
+				death.isMaint = row.Maintenance;
 				changed = true;
-				if (!newer || latest <= 0) continue;
-				if (!death.isMaint) history?.Add(hunt.cn, death.world, hunt.map, HistoryEventType.Kill, source, latest);
-				ClearTriggered(hunt.en, death.world, "击杀时间更新", latest);
-				killed.Add(key);
+				if (!newer) continue;
+				if (!row.Maintenance) history?.Add(hunt.cn, death.world, hunt.map, HistoryEventType.Kill, source, row.Anchor);
+				ClearTriggered(hunt.en, death.world, row.Maintenance ? "维护时间更新" : "击杀时间更新", row.Anchor);
 			}
 			if (changed)
 			{
-				double newest = hunt.worlds.Max(world => world.lastDeath);
-				if (authoritative || newest > hunt.lastDeath) hunt.lastDeath = newest;
+				hunt.lastDeath = hunt.worlds.Max(world => world.lastDeath);
+				dirty = true;
 			}
 		}
-		if (matched > 0) target.snapshot = now;
-		SaveBearCache();
+		if (timers.Rows.Count > 0) target.snapshot = timers.Observed;
+		if (dirty) SaveBearCache();
 		if (history != null)
 		{
 			foreach (var hunt in target.hunts)
@@ -712,7 +623,7 @@ public sealed partial class Plugin
 			}
 		}
 		SweepTriggeredByDeath();
-		if (BearRefreshPolicy.UsesMainSite(target.dc)) ApplyRelayTriggered(killed);
+		ApplyRelayTriggered();
 		nativeHud?.ForceHistoryRefresh();
 	}
 

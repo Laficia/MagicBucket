@@ -1035,7 +1035,7 @@ public sealed partial class Plugin
 				select h.cn));
 		}
 		List<string> list = ((snapshotData != null) ? snapshotData.worlds.Where((string w) => w.Length > 0).ToList() : new List<string>());
-		autoWindowSnapshot.WorldCaption = (autoAllWorlds ? $"共 {list.Count} 服 · 每只 S 只去进闸的服（只看开闸：{(autoOnlyOpen ? "开" : "关")}）" : $"服务器（已选 {autoWorlds.Count}/{list.Count}）· 点服名勾选");
+		autoWindowSnapshot.WorldCaption = (boardCenters.Length > 1 ? currentDc + " · " : "") + (autoAllWorlds ? $"共 {list.Count} 服 · 每只 S 只去进闸的服（只看开闸：{(autoOnlyOpen ? "开" : "关")}）" : $"服务器（已选 {autoWorlds.Count}/{list.Count}）· 点服名勾选");
 		foreach (string item in list.Take(16))
 		{
 			autoWindowSnapshot.Worlds.Add(item);

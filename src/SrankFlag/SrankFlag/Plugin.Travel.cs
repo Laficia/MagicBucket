@@ -1073,7 +1073,7 @@ public sealed partial class Plugin
 
 	private void MainPrimary(string en, string world)
 	{
-		var snapshotData = srankData?.data;
+		var snapshotData = worldCenters.GetValueOrDefault(world);
 		if (snapshotData == null)
 		{
 			return;
@@ -1124,7 +1124,7 @@ public sealed partial class Plugin
 
 	private void MainFlagPoint(string en, string world, uint instance, float x, float y)
 	{
-		if (srankData?.data?.hunts.FirstOrDefault(hunt => hunt.en == en) is not { } hunt) return;
+		if (worldCenters.GetValueOrDefault(world)?.hunts.FirstOrDefault(hunt => hunt.en == en) is not { } hunt) return;
 		var route = GreensFor(hunt, world, out var scope, out _, request: true);
 		if (scope?.Instance != instance || !route.Any(point => Math.Abs(point.X - x) < 0.001f && Math.Abs(point.Y - y) < 0.001f))
 		{

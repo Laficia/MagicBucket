@@ -32,6 +32,7 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		public bool classicWatchPositionLocked { get; set; }
 		public int windowFilterVersion { get; set; }
 		public string dc { get; set; } = "";
+		public string[] selectedDcs { get; set; } = [];
 
 		public Dictionary<string, DcFilter> byDc { get; set; } = new Dictionary<string, DcFilter>(StringComparer.Ordinal);
 		public Dictionary<string, List<string>> watchedWorlds { get; set; } = new(StringComparer.Ordinal);
@@ -270,9 +271,6 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 		{
 		}
 		cts.Cancel();
-		if(bearBulk.IsValueCreated)bearBulk.Value.Dispose();
-		bearRequest?.Cancel();
-		bearRequest?.Dispose();
 		try
 		{
 			listener?.Stop();
@@ -313,16 +311,15 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 			nextAssistWindow = 0;
 			break;
 		case "dc":
-			if(array.Length==2&&srankData?.dcs.Any(dc=>dc.dc==array[1])==true)SelectDc(array[1]);
-			else Print("用法：/水桶 dc <豆豆柴|莫古力|猫小胖|陆行鸟>");
+			SelectBoard(array[1..]);
 			break;
 		case "refresh":
-			MaybeStartBearFetch(force:true,notify:true);
+			RefreshFromWindow();
 			break;
 		case "雀巢":
 		case "nest":
 			if (huntPointMapOpen) RequestShownHuntMapPoints(nestOnly: true);
-			else MaybeStartBearFetch(force: true, notify: true, nestOnly: true);
+			else RefreshSelectedTimers(nestOnly: true);
 			break;
 		case "settings":
 			settingsWindowOpen = !settingsWindowOpen;
@@ -852,13 +849,14 @@ public sealed partial class Plugin : IDalamudPlugin, IDisposable
 	{
 		if (currentDc.Length == 0) return;
 		prefs.dc = currentDc;
-		prefs.byDc[currentDc] = mainFilters.Capture();
+		prefs.selectedDcs = selectedDcs;
+		prefs.byDc[boardFilterKey] = mainFilters.Capture();
 	}
 
-	private void ApplyFilter(string dc, SnapshotData data)
+	private void ApplyFilter()
 	{
 		LoadPrefs();
-		mainFilters.Load(prefs.byDc.GetValueOrDefault(dc), data.worlds);
+		mainFilters.Load(prefs.byDc.GetValueOrDefault(boardFilterKey), boardWorlds);
 		filterSaveDue = 0;
 		InvalidateClassicMain();
 	}

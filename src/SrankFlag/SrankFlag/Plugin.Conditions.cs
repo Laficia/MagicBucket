@@ -104,8 +104,7 @@ public sealed partial class Plugin
     private ConditionSnapshot BuildConditionSnapshot(bool floating = false)
     {
         string search = floating || conditionOnlySubscribed ? "" : conditionSearch;
-        var snapshot=new ConditionSnapshot { Dc=currentDc, Search=search, OnlySubscribed=floating || conditionOnlySubscribed,Total=ConditionCatalog.All.Count,Subscribed=ConditionCatalog.All.Count(x=>Subscriptions.Contains(x.En)) };
-        var data=srankData?.data;
+        var snapshot=new ConditionSnapshot { Dc=BoardLabel, Search=search, OnlySubscribed=floating || conditionOnlySubscribed,Total=ConditionCatalog.All.Count,Subscribed=ConditionCatalog.All.Count(x=>Subscriptions.Contains(x.En)) };
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         foreach(var definition in ConditionCatalog.All)
         {
@@ -142,10 +141,10 @@ public sealed partial class Plugin
                 }
             }
             if (!matchesHunt || (snapshot.OnlySubscribed && !subscribed) || (floating && pinnedWorlds.Count > 0)) continue;
-            var hunt=data?.hunts.FirstOrDefault(h=>h.en==definition.En);
-            if(data!=null)
+            foreach (var center in boardCenters)
             {
-                foreach(string world in data.worlds.Where(mainFilters.IncludesWorld))
+                var hunt = center.hunts.FirstOrDefault(h => h.en == definition.En);
+                foreach (string world in center.worlds.Where(mainFilters.IncludesWorld))
                 {
                     row.Worlds.Add(BuildConditionWorld(hunt, world, now));
                 }

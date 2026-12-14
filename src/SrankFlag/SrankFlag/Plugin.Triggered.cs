@@ -37,11 +37,13 @@ public sealed partial class Plugin
 
 	private const string TriggeredCacheFile = "srank_triggered.json";
 
-	private const string RelayApi = "http://119.29.119.179/srank/bot_relay.json";
+	private const string RelayApi = "https://119.29.119.179/srank/bot_relay.json";
 
 	private MainTriggerMode mainTriggerMode;
 
-	private static readonly TimeSpan RelayInterval = TimeSpan.FromMinutes(3L);
+	private static readonly TimeSpan RelayInterval = TimeSpan.FromSeconds(60);
+
+	private static readonly TimeSpan ManualRelayInterval = TimeSpan.FromSeconds(10);
 
 	private static readonly TimeSpan TriggeredTimeout = TimeSpan.FromMinutes(10L);
 
@@ -183,9 +185,11 @@ public sealed partial class Plugin
 			return false;
 		}
 		LoadTriggered();
-		string key=TrigKey(en,world);
-		if(!MainSiteWorld(world)&&triggeredSource.TryGetValue(key,out var source)&&IsMainSide(source))return false;
-		return triggeredMonsters.ContainsKey(key);
+		string key = TrigKey(en, world);
+		if (!triggeredMonsters.ContainsKey(key)) return false;
+		if (!IsMainSide(triggeredSource.GetValueOrDefault(key))) return true;
+		return mainTriggerMode == MainTriggerMode.Enabled && MainSiteWorld(world)
+			&& HuntBoard.Recent(triggeredSeen.GetValueOrDefault(key), DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 	}
 
 	private bool MarkTriggered(string en, string world, double deathFloor, double at, string reason, string source)
@@ -297,6 +301,7 @@ public sealed partial class Plugin
 			return;
 		}
 		List<(string, double)>? list2 = null;
+		long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 		foreach (SnapshotData item in list)
 		{
 			HuntData[] hunts = item.hunts;
@@ -308,6 +313,7 @@ public sealed partial class Plugin
 					string text = TrigKey(huntData.en, worldDeath.world);
 					if (triggeredMonsters.ContainsKey(text))
 					{
+						if (!HasSiteTimer(worldDeath, now)) continue;
 						triggeredFloor.TryGetValue(text, out var value);
 						if (!(worldDeath.lastDeath <= 0.0) && !(worldDeath.lastDeath <= value))
 						{
@@ -341,7 +347,7 @@ public sealed partial class Plugin
 	private void MaybeFetchRelay(bool force)
 	{
 		var now = DateTime.UtcNow;
-		if (!BearRefreshPolicy.CanPoll(currentDc, relayRequest, now - lastRelayFetch, force ? TimeSpan.Zero : RelayInterval)) return;
+		if (!BearRefreshPolicy.CanPoll(currentDc, relayRequest, now - lastRelayFetch, force ? ManualRelayInterval : RelayInterval)) return;
 		lastRelayFetch = now;
 		// The Task is also the in-flight marker. All return paths, including HTTP errors, release it.
 		relayRequest = FetchRelayAsync(cts.Token);
@@ -376,7 +382,7 @@ public sealed partial class Plugin
 				}
 				huntBoard = board;
 				relayStatus = $"看板已同步 {board.WorldCount} 服 / {board.Entries.Count} 条 · {DateTime.Now:HH:mm}";
-				ApplyRelayTriggered(null);
+				ApplyRelayTriggered();
 			}).ConfigureAwait(false);
 		}
 		catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -387,17 +393,18 @@ public sealed partial class Plugin
 		}
 	}
 
-	private double DeathOf(string en, string world)
+	private double DeathOf(string en, string world, long now)
 	{
 		if (!worldCenters.TryGetValue(world, out var center)) return 0;
 		foreach (var hunt in center.hunts)
 			if (hunt.en == en)
 				foreach (var death in hunt.worlds)
-					if (death.world == world) return death.lastDeath;
+					if (death.world == world)
+						return HasSiteTimer(death, now) ? death.Timer.Anchor : 0;
 		return 0;
 	}
 
-	private void ApplyRelayTriggered(HashSet<string>? justDied)
+	private void ApplyRelayTriggered()
 	{
 		using var batch = triggerWrites.Defer();
 		LoadTriggered();
@@ -413,8 +420,16 @@ public sealed partial class Plugin
 		foreach (var entry in board.Entries)
 		{
 			string key = TrigKey(entry.Hunt, entry.World);
-			if (entry.Expired(now) || justDied?.Contains(key) == true) continue;
-			double death = DeathOf(entry.Hunt, entry.World);
+			if (entry.Expired(now)) continue;
+			double death = DeathOf(entry.Hunt, entry.World, now);
+			if (death <= 0)
+			{
+				// The global relay contains recent kills too. Wait for this world's timer
+				// without letting repeated relay polls renew an unverified lock.
+				if (triggeredMonsters.GetValueOrDefault(key) == entry.SpawnedAt &&
+					HuntBoard.Recent(triggeredSeen.GetValueOrDefault(key), now)) present.Add(key);
+				continue;
+			}
 			if (entry.Killed(death)) continue;
 			present.Add(key);
 			if (MarkTriggered(entry.Hunt, entry.World, death, entry.SpawnedAt, "看板显示已触发（当前在场）", SourceRelay)) added++;
@@ -441,12 +456,13 @@ public sealed partial class Plugin
 
 	private void SweepStaleByTimeout()
 	{
-		if (triggeredMonsters.Count == 0 || huntBoard?.Current(DateTimeOffset.UtcNow.ToUnixTimeSeconds()) == true)
-		{
-			return;
-		}
+		if (triggeredMonsters.Count == 0) return;
 		long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-		List<string> list = triggeredMonsters.Keys.Where((string k) => (double)now - ((triggeredSeen.TryGetValue(k, out var value) && value > 0.0) ? value : 0.0) > TriggeredTimeout.TotalSeconds).ToList();
+		bool boardCurrent = huntBoard?.Current(now) == true;
+		List<string> list = triggeredMonsters.Keys.Where(key =>
+			IsMainSide(triggeredSource.GetValueOrDefault(key))
+				? !HuntBoard.Recent(triggeredSeen.GetValueOrDefault(key), now)
+				: !boardCurrent && now - triggeredSeen.GetValueOrDefault(key) > TriggeredTimeout.TotalSeconds).ToList();
 		if (list.Count == 0)
 		{
 			return;
@@ -465,16 +481,13 @@ public sealed partial class Plugin
 
 	private void TickTriggeredSweep()
 	{
-		if (lastRelayFetch == DateTime.MinValue)
-		{
-			MaybeFetchRelay(force: true);
-		}
+		MaybeFetchRelay(force: false);
 		if (!(DateTime.UtcNow - lastTriggeredSweepUtc < TriggeredSweepInterval))
 		{
 			lastTriggeredSweepUtc = DateTime.UtcNow;
 			try
 			{
-				ApplyRelayTriggered(null);
+				ApplyRelayTriggered();
 			}
 			catch (Exception ex)
 			{
@@ -488,7 +501,6 @@ public sealed partial class Plugin
 			{
 				log.Warning("[SrankFlag.Trigger] 超时兜底失败：" + ex2.Message);
 			}
-			MaybeFetchRelay(force: false);
 		}
 	}
 
@@ -504,7 +516,8 @@ public sealed partial class Plugin
 			mainTriggerMode = ((text == "off") ? MainTriggerMode.Disabled : MainTriggerMode.Enabled);
 			triggerWrites.Request();
 			string value = ((mainTriggerMode == MainTriggerMode.Disabled) ? "关闭：主站/看板不再参与判定，只认 Sonar 出生播报" : "开启：跟看板「已触发（当前在场）」完全一致（默认）");
-			Print($"看板源 = {MainModeText(mainTriggerMode)}（{value}）。" + "3 分钟内自动生效（/水桶 trigger scan 可立刻对账）。");
+			ApplyRelayTriggered();
+			Print($"看板源 = {MainModeText(mainTriggerMode)}（{value}）。看板每分钟同步一次，/水桶 trigger scan 可查看对账结果。");
 			return;
 		}
 		case "scan":
@@ -520,7 +533,7 @@ public sealed partial class Plugin
 			SeedKilledWatermarkFromKnownDeaths();
 			triggerWrites.Request();
 			nativeHud?.ForceMainRefresh();
-			Print($"已清空「已被触发」黑名单（{count} 条）。" + "注意：看板仍显示在场的 S 会在下一轮同步（≤3 分钟）重新标红 —— 以看板为准。");
+			Print($"已清空「已被触发」黑名单（{count} 条）。看板仍显示在场的 S 会在下次同步时重新标红。");
 			return;
 		}
 		}
@@ -557,17 +570,20 @@ public sealed partial class Plugin
 			return;
 		}
 		var expect = new HashSet<string>(StringComparer.Ordinal);
+		var pending = new HashSet<string>(StringComparer.Ordinal);
 		int expired = 0, killed = 0;
 		foreach (var entry in board.Entries)
 		{
-			if (entry.Expired(now)) expired++;
-			else if (entry.Killed(DeathOf(entry.Hunt, entry.World))) killed++;
+			if (entry.Expired(now)) { expired++; continue; }
+			double death = DeathOf(entry.Hunt, entry.World, now);
+			if (death <= 0) pending.Add(TrigKey(entry.Hunt, entry.World));
+			else if (entry.Killed(death)) killed++;
 			else expect.Add(TrigKey(entry.Hunt, entry.World));
 		}
 		string age = board.GeneratedAt > 0 ? $"快照生成 {Math.Round((now - board.GeneratedAt) / 60)} 分钟前 · " : "";
-		Print($"  {age}relay 共 {board.Entries.Count} 条 → 超 20h 过期 {expired} · 之后已击杀 {killed} ⇒ 看板在场 {expect.Count} 只");
+		Print($"  {age}看板共 {board.Entries.Count} 条 · 超 20h 过期 {expired} · 计时待确认 {pending.Count} · 已击杀 {killed} · 在场 {expect.Count} 只");
 		List<string> list = expect.Where((string k) => !triggeredMonsters.ContainsKey(k)).ToList();
-		List<string> list2 = triggeredMonsters.Keys.Where((string k) => !expect.Contains(k) && IsMainSide(triggeredSource.TryGetValue(k, out var value3) ? value3 : null)).ToList();
+		List<string> list2 = triggeredMonsters.Keys.Where(k => !pending.Contains(k) && !expect.Contains(k) && IsMainSide(triggeredSource.GetValueOrDefault(k))).ToList();
 		Print($"  对账：看板在场但未锁 {list.Count} 只 · 看板不在场却锁着 {list2.Count} 只" + ((list.Count == 0 && list2.Count == 0) ? "（完全一致）" : ""));
 		foreach (string item5 in list.Take(3))
 		{

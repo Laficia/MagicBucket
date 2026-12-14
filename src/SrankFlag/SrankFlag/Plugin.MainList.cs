@@ -55,15 +55,14 @@ public sealed partial class Plugin
         StopAll = () => StopAll(),
         AllWorlds = () =>
         {
-            if (srankData?.data is not { } data) return;
-            mainFilters.SetWorlds(data.worlds);
+            mainFilters.SetWorlds(boardWorlds);
             FiltersChanged();
         },
         ClearWorlds = () => { mainFilters.SetWorlds([]); FiltersChanged(); },
         CurrentWorldOnly = () =>
         {
             string world = CurrentWorldName();
-            if (srankData?.data?.worlds.Contains(world, StringComparer.Ordinal) != true)
+            if (!boardWorlds.Contains(world, StringComparer.Ordinal))
             {
                 Print("当前角色不在所选大区，已保留服务器筛选。");
                 return;
@@ -73,7 +72,7 @@ public sealed partial class Plugin
         },
         ToggleWorld = world =>
         {
-            if (srankData?.data?.worlds.Contains(world, StringComparer.Ordinal) != true) return;
+            if (!boardWorlds.Contains(world, StringComparer.Ordinal)) return;
             mainFilters.ToggleWorld(world);
             FiltersChanged();
         },
@@ -91,6 +90,16 @@ public sealed partial class Plugin
         Closed = () => QueueNativeWindowClose(() => mainWindowOpen = false)
     };
 
+    private string BoardStatus()
+    {
+        if (boardCenters.Length == 0) return dataError;
+        if (boardCenters.Length == 1) return boardCenters[0].RefreshStatus;
+        int loading = boardCenters.Count(dc => dc.Fetching);
+        if (loading > 0) return $"主站同步中 · 剩余 {loading} 区";
+        var pending = boardCenters.Where(dc => dc.RefreshIncomplete).Select(dc => dc.dc).ToArray();
+        return pending.Length == 0 ? $"主站已同步 {boardCenters.Length} 区" : "部分计时待确认 · " + string.Join("、", pending);
+    }
+
     private MainSnapshot BuildMainSnapshot()
     {
         var data = srankData?.data;
@@ -101,14 +110,13 @@ public sealed partial class Plugin
             Ready = data != null,
             Search = mainFilters.Search,
             OnlyOpen = mainFilters.OnlyOpen,
-            Fetching = bearFetching,
+            Fetching = boardCenters.Any(dc => dc.Fetching),
             HiddenCount = Visibility.Hidden.Count,
-            Status = data == null && dataError.Length > 0 ? dataError : bearStatus,
-            DcSelected = currentDc,
-            NeedsManualRefresh = !BearRefreshPolicy.UsesMainSite(currentDc)
+            Status = BoardStatus(),
+            DcSelected = boardFilterKey
         };
-        if (srankData?.dcs is { } centers)
-            foreach (var dc in centers) result.Dcs.Add(dc.dc);
+        result.Dcs.AddRange(availableDcs);
+        result.SelectedDcs.UnionWith(selectedDcs);
         foreach (var (key, label) in MainPatches)
         {
             result.PatchKeys.Add(key);
@@ -116,19 +124,20 @@ public sealed partial class Plugin
             result.PatchOn.Add(mainFilters.PatchChecked(key));
         }
         if (data == null) return result;
-        foreach (string world in data.worlds)
+        foreach (string world in boardWorlds)
         {
             result.Worlds.Add(world);
             result.WorldOn.Add(mainFilters.IncludesWorld(world));
         }
 
-        result.WorldMenuLabel = $"服务器 {mainFilters.WorldCount}/{data.worlds.Length}";
+        result.WorldMenuLabel = $"服务器 {mainFilters.WorldCount}/{boardWorlds.Length}";
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var conditions = new MainConditionWindows(now);
-        foreach (var hunt in data.hunts)
+        foreach (var center in boardCenters)
+        foreach (var hunt in center.hunts)
         {
             bool visible = !Visibility.IsHidden(hunt.en);
-            result.HuntFilters.Add(new(hunt.en, hunt.cn, visible));
+            if (center == data) result.HuntFilters.Add(new(hunt.en, hunt.cn, visible));
             if (!visible || !mainFilters.Matches(hunt.patch, hunt.cn, hunt.en, hunt.map)) continue;
 
             foreach (var death in hunt.worlds)

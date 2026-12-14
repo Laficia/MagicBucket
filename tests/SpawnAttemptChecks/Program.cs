@@ -53,18 +53,29 @@ try
     Check(SpawnMapPoints.Build(location, "中拉诺西亚", ids, coordinates, [12], null).All(point => point.Status == "候选点"), "no claim for unknown instance");
     Check(SpawnMapPoints.Build(location, "中拉诺西亚", ids, [[1, 2]], [], null).Count == 0, "mismatched data cannot shift markers");
     var baseline = SpawnMapPoints.Build(location, "中拉诺西亚", ids, coordinates, [12], null);
-    var reported = baseline[0] with { Status = "熊站候选", Kind = SpawnPointKind.Remaining };
-    var resolved = SpawnMapPoints.MergeBear(location, baseline, [reported]);
-    Check(resolved[0].Kind == SpawnPointKind.Remaining && resolved[1].Kind == SpawnPointKind.Candidate &&
-          resolved[1].Status.Contains("未确认"), "candidate-only feed does not falsely certify omitted points as excluded");
-    Check(SpawnMapPoints.MergeBear(location, baseline, []).All(point => point.Kind == SpawnPointKind.Candidate), "empty report must not mark all excluded");
-    Check(SpawnMapPoints.MergeBear(location, baseline, [reported with { World = "其他服" }]).All(point => point.Kind == SpawnPointKind.Candidate) &&
-          SpawnMapPoints.MergeBear(location, baseline, [reported with { Instance = 1 }]).All(point => point.Kind == SpawnPointKind.Candidate),
-          "other worlds or instances cannot colour this map");
-    Check(SpawnMapPoints.MergeBear(location, baseline, [reported with { X = reported.X + 1 }]).All(point => point.Kind != SpawnPointKind.Excluded),
-          "different point catalogue cannot imply exclusions by omission");
-    Check(SpawnMapPoints.MergeBear(location, [reported, baseline[1] with { Status = "候选点 · B/S 共用" }], [reported])[1].Kind == SpawnPointKind.Candidate,
-          "external B/S additions are not part of the bear exclusion universe");
+    var nestPoints = new[]
+    {
+        baseline[1] with { Id = 1, X = 20.005f, Status = "雀巢候选", Kind = SpawnPointKind.Remaining },
+        baseline[0] with { Id = 2, X = 15.002f, Status = "雀巢 · A 怪占点", Kind = SpawnPointKind.Excluded }
+    };
+    var merged = SpawnMapPoints.MergeNest(points, nestPoints);
+    Check(merged is [{ Id: 10, X: 15, Status: "雀巢 · A 怪占点", Kind: SpawnPointKind.Excluded },
+        { Id: 11, X: 20, Status: "玩家排除", Kind: SpawnPointKind.Excluded }],
+        "green map uses tracker coordinates and merges exclusions by distance, never by point ID");
+    Check(SpawnMapPoints.MergeNest(points, [nestPoints[1] with { X = 20f, Y = 21f }])[1].Status == "玩家排除",
+        "the original tracker reason wins when both exclude the same point");
+    Check(SpawnMapPoints.MergeNest(points, [nestPoints[1] with { World = "其他服" }])[0].Kind == SpawnPointKind.Remaining &&
+          SpawnMapPoints.MergeNest(points, [nestPoints[1] with { Instance = 1 }])[0].Kind == SpawnPointKind.Remaining &&
+          SpawnMapPoints.MergeNest(points, [nestPoints[1] with { Territory = 135 }])[0].Kind == SpawnPointKind.Remaining,
+          "other worlds, instances and territories cannot colour the map");
+    Check(SpawnMapPoints.MergeNest(points, [nestPoints[1] with { X = 15.54f }])[0].Kind == SpawnPointKind.Excluded &&
+          SpawnMapPoints.MergeNest(points, [nestPoints[1] with { X = 15.5f, Y = 16.25f }])[0].Kind == SpawnPointKind.Remaining,
+          "the nearest non-B point must be within the site's 0.55 map units");
+    Check(SpawnMapPoints.MergeNest(baseline, nestPoints) is [{ Id: 10, Kind: SpawnPointKind.Excluded }, { Id: 11, Kind: SpawnPointKind.Remaining }],
+          "Nest alone can colour a complete, matching tracker catalogue");
+    Check(SpawnMapPoints.MergeNest(baseline, [nestPoints[1]]) is [{ Id: 2, Kind: SpawnPointKind.Excluded }] &&
+          SpawnMapPoints.MergeNest(baseline, []).All(point => point.Kind == SpawnPointKind.Candidate),
+          "incomplete geometry uses only actual Nest points, no source invents green points");
     Check(SpawnMapPoints.Fresh(990, 1000, 980, 120) && !SpawnMapPoints.Fresh(900, 1020, 0, 120) &&
           !SpawnMapPoints.Fresh(900, 910, 905, 360) && !SpawnMapPoints.Fresh(2000, 1000, 0, 360), "expiry, newer death and future dates are not current");
     const string capturedFormat = """{"dc":"豆豆柴","world":"水晶塔","source":"tracker","line":1,"hunt":"Brontes","huntName":"Brontes","version":2,"observedAt":990,"cacheStatus":"saved","timer":{"line":1,"lastDeathTime":852,"lastMarkTime":858},"cutoff":858,"points":{"21":{"state":true,"verified":true}}}""";
@@ -78,15 +89,17 @@ try
     var allClasses = SpawnMapPoints.Build(location, "中拉诺西亚", [1,2,3], [[10,10],[11,11],[12,12]], [],
         new Dictionary<int,char> { [1]='a', [2]='r', [3]='y' });
     Check(allClasses.All(p => p.Kind == SpawnPointKind.Excluded), "admin, verified and player explicit reports are all exclusions");
-    var current = SpawnMapPoints.ParseObservation(validRow.RootElement, "水晶塔", "Brontes", 0, 2, [21]);
-    var stale = SpawnMapPoints.ParseObservation(staleRow.RootElement, "水晶塔", "Brontes", 0, 2, [21]);
+    var current = SpawnMapPoints.ParseObservation(validRow.RootElement, "水晶塔", "Brontes", 0, 2, [21], "豆豆柴");
+    var stale = SpawnMapPoints.ParseObservation(staleRow.RootElement, "水晶塔", "Brontes", 0, 2, [21], "豆豆柴");
     Check(current?.Current(1000, 852) == true && current.Flags.GetValueOrDefault(21) == 'r' &&
           stale?.Current(1000, 852) == false && stale.Reviewable(1000, 852) && !stale.Reviewable(1000, 890), "fresh and same-round historical are distinct from previous round");
     Check(SpawnMapPoints.MatchesCutoff(current!, 858, 995) && !SpawnMapPoints.MatchesCutoff(current!, 920, 995), "pending new cutoff invalidates historical row");
-    Check(SpawnMapPoints.ParseObservation(validRow.RootElement, "其他服", "Brontes", 0, 2, [21]) == null &&
-          SpawnMapPoints.ParseObservation(validRow.RootElement, "水晶塔", "Brontes", 1, 2, [21]) == null &&
-          SpawnMapPoints.ParseObservation(validRow.RootElement, "水晶塔", "Brontes", 0, 3, [21]) == null &&
-          SpawnMapPoints.ParseObservation(validRow.RootElement, "水晶塔", "Brontes", 0, 2, [22]) == null, "wrong world, line, version, or point ID rejects detail");
+    Check(!current!.SupersededByNest(862, 862) && current.SupersededByNest(872, 872) && current.SupersededByNest(862, 0),
+          "new Nest kills or maintenance invalidate older tracker exclusions while minor clock skew does not");
+    Check(SpawnMapPoints.ParseObservation(validRow.RootElement, "其他服", "Brontes", 0, 2, [21], "豆豆柴") == null &&
+          SpawnMapPoints.ParseObservation(validRow.RootElement, "水晶塔", "Brontes", 1, 2, [21], "豆豆柴") == null &&
+          SpawnMapPoints.ParseObservation(validRow.RootElement, "水晶塔", "Brontes", 0, 3, [21], "豆豆柴") == null &&
+          SpawnMapPoints.ParseObservation(validRow.RootElement, "水晶塔", "Brontes", 0, 2, [22], "豆豆柴") == null, "wrong world, line, version, or point ID rejects detail");
     foreach (var (dc, world) in new[] { ("陆行鸟", "晨曦王座"), ("莫古力", "白银乡"), ("猫小胖", "摩杜纳") })
     {
         using var row = System.Text.Json.JsonDocument.Parse(capturedFormat.Replace("豆豆柴", dc).Replace("水晶塔", world));
@@ -112,10 +125,29 @@ try
         !dormant.Current(2000, 852, SpawnMapPoints.VerifiedAt(failedSnapshot.RootElement, 2000)) &&
         !dormant.Current(2000, 852, SpawnMapPoints.VerifiedAt(verifiedSnapshot.RootElement, 4000)),
         "an older dormant observation requires a recent, healthy revalidation");
-    Check(SpawnMapPoints.MatchesRound(bearTimers, "晨曦王座", "陆行鸟", "Brontes", 1, dormant) &&
-        !SpawnMapPoints.MatchesRound(bearTimers, "晨曦王座", "陆行鸟", "Brontes", 2, dormant) &&
-        !SpawnMapPoints.MatchesRound(bearTimers, "晨曦王座", "陆行鸟", "Brontes", 1, dormant with { Cutoff = 859 }) &&
-        !dormant.Current(2000, 900, verifiedAt), "new round or different line rejects revalidated Bear observations");
+    var round = SpawnMapPoints.ReadRound(bearTimers, "晨曦王座", "陆行鸟", "Brontes", 1, 2000);
+    Check(round?.Matches(dormant) == true &&
+        SpawnMapPoints.ReadRound(bearTimers, "晨曦王座", "陆行鸟", "Brontes", 2, 2000)?.Matches(dormant) == false &&
+        round?.Matches(dormant with { Cutoff = 859 }) == false && !dormant.Current(2000, 900, verifiedAt),
+        "new round or different line rejects revalidated Bear observations");
+    Check(round?.SupersededBy(dormant with { Observed = 1990, Cutoff = 859 }, verifiedAt) == true &&
+        round?.SupersededBy(dormant with { Observed = 1990, Cutoff = 857 }, verifiedAt) == false &&
+        round?.SupersededBy(dormant with { Observed = 1970, Death = 900 }, verifiedAt) == false,
+        "only a newer scoped observation for a newer round can overtake the bulk snapshot");
+    foreach (string broken in new[]
+    {
+        bearTimers.GetRawText().Replace("\"dc\":\"陆行鸟\"", "\"dc\":\"猫小胖\""),
+        bearTimers.GetRawText().Replace("\"source\":\"tracker\"", "\"source\":\"nest\""),
+        bearTimers.GetRawText().Replace("\"generated\":1979", "\"generated\":1200"),
+        bearTimers.GetRawText().Replace("\"lastSuccessAt\":1979", "\"lastSuccessAt\":1200"),
+        bearTimers.GetRawText().Replace("\"state\":\"ok\"", "\"state\":\"error\""),
+        bearTimers.GetRawText().Replace("\"line\":1", "\"line\":3")
+    })
+    {
+        using var wrong = System.Text.Json.JsonDocument.Parse(broken);
+        Check(SpawnMapPoints.ReadRound(wrong.RootElement, "晨曦王座", "陆行鸟", "Brontes", 1, 2000) == null,
+            "a healthy global snapshot cannot validate missing, stale or wrong-datacenter timers");
+    }
     string siteBody = capturedFormat;
     var siteWorld = location with { Instance = 0 };
     using (var site = new HttpClient(new FakeMapServer((request, _) =>
@@ -125,13 +157,13 @@ try
         return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(siteBody) });
     })))
     {
-        var detail = await AssistBearMap.FetchSite(site, siteWorld, "Brontes", 2, [21], default);
+        var detail = await AssistBearMap.FetchSite(site, siteWorld, "Brontes", 2, [21], default, "豆豆柴");
         Check(detail.Row?.Flags.Count == 1 && detail.Cutoff == 858, "valid response retains explicit red");
         siteBody = """{"pending":true,"cutoff":920,"dc":"豆豆柴","world":"水晶塔","source":"tracker","hunt":"Brontes","line":1}""";
-        detail = await AssistBearMap.FetchSite(site, siteWorld, "Brontes", 2, [21], default);
+        detail = await AssistBearMap.FetchSite(site, siteWorld, "Brontes", 2, [21], default, "豆豆柴");
         Check(detail.Row == null && detail.Pending && detail.Cutoff == 920 && detail.Notice.Contains("同步"), "200 pending is not all-green and can invalidate preceding round");
         siteBody = capturedFormat.Replace("\"21\":{\"state\":true,\"verified\":true}", "");
-        detail = await AssistBearMap.FetchSite(site, siteWorld, "Brontes", 2, [21], default);
+        detail = await AssistBearMap.FetchSite(site, siteWorld, "Brontes", 2, [21], default, "豆豆柴");
         Check(detail.Row?.Flags.Count == 0 && detail.Row.Current(1000, 852), "explicit empty points in verified current row means zero exclusions");
     }
     string outsideDog = """{"source":"tracker","dc":"陆行鸟","world":"晨曦王座","hunt":"Brontes","line":2,"huntName":"Brontes 2","version":2,"observedAt":990,"cacheStatus":"saved","timer":{"line":2,"lastDeathTime":852,"lastMarkTime":858},"cutoff":858,"points":{}}""";
@@ -162,43 +194,43 @@ try
         detail = await AssistBearMap.FetchSite(site, scopedLocation, "Brontes", 2, [21], default, "陆行鸟");
         Check(detail.Row == null && detail.Retry == TimeSpan.FromMinutes(2), "shared point limiter retains its retry deadline");
     }
-    string responseBody = """{"spawnPoints":[{"key":"SpawnPoint72","x":10.8,"y":32.5}]}""";
-    var status = System.Net.HttpStatusCode.OK;
-    string huntKey = "";
-    using var client = new HttpClient(new FakeMapServer(async (request, cancellation) =>
+    foreach (var (dc, world) in new[] { ("豆豆柴", "水晶塔"), ("莫古力", "白银乡"), ("猫小胖", "摩杜纳"), ("陆行鸟", "晨曦王座") })
     {
-        Check(request.Method == HttpMethod.Post && request.RequestUri == AssistBearMap.Endpoint, "single known public endpoint");
-        using var body = System.Text.Json.JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellation));
-        Check(body.RootElement.EnumerateObject().Count() == 2 && body.RootElement.GetProperty("WorldName").GetString() == location.World, "only world and hunt sent");
-        huntKey = body.RootElement.GetProperty("HuntName").GetString()!;
-        var response = new HttpResponseMessage(status) { Content = new StringContent(responseBody) };
-        response.Headers.RetryAfter = new(TimeSpan.FromMinutes(3));
-        return response;
-    }));
-    var (remote, _) = await AssistBearMap.Fetch(client, location, "中拉诺西亚", "Croque-mitaine", default);
-    Check(huntKey == "Croque-mitaine 2" && remote is [{ Id: 72, X: 10.8f, Instance: 2, Status: "熊站候选" }], "instance suffix and returned coordinates retained");
-    responseBody = """{"spawnPoints":[]}""";
-    var (empty, _) = await AssistBearMap.Fetch(client, location with { Instance = 0 }, "中拉诺西亚", "Croque-mitaine", default);
-    Check(huntKey == "Croque-mitaine" && empty is { Count: 0 }, "no suffix when uninstanced, empty response authoritative");
-    responseBody = """{"spawnPoints":[{"key":"SpawnPoint3","x":1,"y":0}]}""";
-    try { await AssistBearMap.Fetch(client, location, "中拉诺西亚", "Croque-mitaine", default); Check(false, "zero coordinate accepted"); }
-    catch (InvalidDataException) { Check(true, "reject malformed response"); }
-    status = System.Net.HttpStatusCode.TooManyRequests;
-    var limited = await AssistBearMap.Fetch(client, location, "中拉诺西亚", "Croque-mitaine", default);
-    Check(limited.Points == null && limited.RetryAfter == TimeSpan.FromMinutes(3), "server backoff");
+        string scopedBody = capturedFormat.Replace("豆豆柴", dc).Replace("水晶塔", world);
+        using var site = new HttpClient(new FakeMapServer((request, _) =>
+        {
+            Check(request.Method == HttpMethod.Get && request.Content == null &&
+                request.RequestUri!.GetLeftPart(UriPartial.Path) == "https://119.29.119.179/api/tracker-points" &&
+                Uri.UnescapeDataString(request.RequestUri.Query) == $"?dc={dc}&world={world}&hunt=Brontes&line=1",
+                $"{dc}: only the main site's scoped HTTPS GET is used");
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(scopedBody) });
+        }));
+        var scope = siteWorld with { World = world };
+        var detail = await AssistBearMap.FetchSite(site, scope, "Brontes", 2, [21], default, dc);
+        Check(detail.Row?.Current(1000, 852) == true, $"{dc}: accept the matching world");
+        detail = await AssistBearMap.FetchSite(site, scope with { Instance = 1 }, "Brontes", 2, [21], default, dc);
+        Check(detail.Row == null, $"{dc}: uninstanced reports cannot mark numbered line one");
+        scopedBody = scopedBody.Replace(dc, "其他大区");
+        detail = await AssistBearMap.FetchSite(site, scope, "Brontes", 2, [21], default, dc);
+        Check(detail.Row == null && detail.Cutoff == 0, $"{dc}: reject responses from another datacenter");
+    }
     var cache = new AssistBearMap();
     var now = DateTimeOffset.UtcNow;
     Check(cache.Begin(location, now, out _) && !cache.Begin(location, now, out _), "coalesced clicks");
-    cache.End(location, location with { Instance = 3 }, now, remote, TimeSpan.Zero);
-    Check(cache.Find(location) == null && !cache.Begin(location, now.AddSeconds(14), out _), "discard after travel and throttle subsequent requests");
+    cache.End(location with { Instance = 3 }, now, TimeSpan.Zero);
+    Check(cache.Pending == location, "other responses cannot release a pending request");
+    cache.End(location, now, TimeSpan.Zero);
+    Check(!cache.Begin(location, now.AddSeconds(14), out _), "throttle subsequent requests");
     Check(cache.Begin(location, now.AddSeconds(15), out _), "explicit next request");
-    cache.End(location, location, now.AddSeconds(16), remote, TimeSpan.Zero);
-    Check(cache.Find(location)?.Points.Count == 1 && cache.Find(location with { Instance = 0 }) == null &&
-        !cache.Begin(location, now.AddMinutes(2), out _), "world/map/instance snapshot cache");
+    cache.End(location, now.AddSeconds(16), TimeSpan.Zero);
+    cache.MarkSiteQuery(location, now.AddSeconds(16));
+    Check(!cache.Begin(location, now.AddMinutes(2), out _) && cache.Begin(location with { Instance = 0 }, now.AddMinutes(2), out _),
+        "world/map/instance query cooldown");
+    cache.End(location with { Instance = 0 }, now.AddMinutes(2), TimeSpan.Zero);
     Check(cache.Begin(location, now.AddMinutes(3), out _), "manual refresh after TTL");
-    cache.End(location, location, now.AddMinutes(3), null, limited.RetryAfter);
-    Check(!cache.Begin(location with { Instance = 3 }, now.AddMinutes(5), out _) && cache.Find(location)?.Points.Count == 1,
-        "global rate limit across locations and preserved previous success");
+    cache.End(location, now.AddMinutes(3), TimeSpan.FromMinutes(3));
+    Check(!cache.Begin(location with { Instance = 3 }, now.AddMinutes(5), out _) &&
+        cache.Begin(location with { Instance = 3 }, now.AddMinutes(6), out _), "global rate limit across locations");
     float[] rowEnds = [28, 88, 113, 172, 201, 240, 271, 303];
     foreach (var (top, height) in new[] { (0, 70), (201, 65), (88, 25), (270, 32), (28, 60), (0, 800), (180, 2) })
     {

@@ -18,6 +18,8 @@ internal sealed record PointMapObservation(double Observed, IReadOnlyDictionary<
     internal bool Current(double now, double knownDeath, double verifiedAt = 0) => Saved && SameKnownRound(now, knownDeath) &&
         (now - Observed < 360 || Dormant && SpawnMapPoints.Fresh(verifiedAt, now, Observed, 600));
     internal bool Reviewable(double now, double knownDeath) => SameKnownRound(now, knownDeath) && now - Observed < 86400 && !Current(now, knownDeath);
+    internal bool SupersededByNest(double anchor, double death) =>
+        Math.Max(anchor, death) > Death + (death > 0 && Math.Abs(anchor - death) <= 1 ? 15 : 1);
 }
 
 internal static class SpawnMapPoints
@@ -32,7 +34,7 @@ internal static class SpawnMapPoints
         return name.GetString() == hunt && line == 1 ? 0u : name.GetString() == $"{hunt} {line}" ? line : null;
     }
 
-    internal static PointMapObservation? ParseObservation(JsonElement row, string world, string hunt, uint instance, int version, int[] pointIds, string dc = "豆豆柴")
+    internal static PointMapObservation? ParseObservation(JsonElement row, string world, string hunt, uint instance, int version, int[] pointIds, string dc)
     {
         static string? Text(JsonElement data, string key) => data.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.String ? field.GetString() : null;
         static double Number(JsonElement data, string key) => data.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.Number &&
@@ -71,48 +73,85 @@ internal static class SpawnMapPoints
         return stamp;
     }
 
-    internal static bool MatchesRound(JsonElement timers, string world, string dc, string hunt, uint siteLine, PointMapObservation observation)
+    internal readonly record struct Round(double Death, double Cutoff)
+    {
+        internal bool Matches(PointMapObservation row) =>
+            Math.Abs(Death - row.Death) <= .001 && Math.Abs(Cutoff - row.Cutoff) <= .001;
+
+        // A scoped response can arrive before the next bulk snapshot for a new cycle.
+        internal bool SupersededBy(PointMapObservation row, double updatedAt) =>
+            row.Observed > updatedAt && row.Death >= Death && (row.Death > Death || row.Cutoff > Cutoff);
+    }
+
+    internal static Round? ReadRound(JsonElement timers, string world, string dc, string hunt, uint siteLine, double now)
     {
         static bool Object(JsonElement obj, string key, out JsonElement result)
         {
             result = default;
             return obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out result) && result.ValueKind == JsonValueKind.Object;
         }
-        if (!Object(timers, dc, out var area) || !Object(area, "live", out var live) || !Object(live, world, out var hunts) ||
-            !hunts.TryGetProperty(hunt, out var rows) || rows.ValueKind != JsonValueKind.Array) return false;
+        static bool Recent(JsonElement obj, string key, double now) =>
+            obj.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.Number &&
+            field.TryGetDouble(out var stamp) && Fresh(stamp, now, 0, 600);
+        static string? Text(JsonElement obj, string key) =>
+            obj.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.String ? field.GetString() : null;
+        if (!Object(timers, dc, out var area) || Text(area, "dc") != dc || Text(area, "source") != "tracker" ||
+            !Recent(area, "generated", now) || !Object(area, "trackerStatus", out var status) ||
+            Text(status, "state") is not ("ok" or "partial") || !Recent(status, "lastSuccessAt", now) ||
+            !Object(area, "live", out var live) || !Object(live, world, out var hunts) ||
+            !hunts.TryGetProperty(hunt, out var rows) || rows.ValueKind != JsonValueKind.Array) return null;
         double death = 0;
         foreach (var row in rows.EnumerateArray())
             if (row.ValueKind == JsonValueKind.Array && row.GetArrayLength() >= 2 && row[0].ValueKind == JsonValueKind.Number &&
                 row[0].TryGetUInt32(out var line) && line == siteLine && row[1].ValueKind == JsonValueKind.Number && row[1].TryGetDouble(out death)) break;
-        if (death <= 0 || Math.Abs(death - observation.Death) > .001) return false;
-        double cutoff = death;
-        if (Object(area, "trackerMeta", out var meta) && Object(meta, world, out var maps) && maps.TryGetProperty(hunt, out var details) && details.ValueKind == JsonValueKind.Array)
-            foreach (var row in details.EnumerateArray())
-                if (row.ValueKind == JsonValueKind.Object && row.TryGetProperty("line", out var number) && number.ValueKind == JsonValueKind.Number &&
-                    number.TryGetUInt32(out var line) && line == siteLine && row.TryGetProperty("lastMarkTime", out var mark) &&
-                    mark.ValueKind == JsonValueKind.Number && mark.TryGetDouble(out var round) && round > 0) { cutoff = round; break; }
-        return Math.Abs(cutoff - observation.Cutoff) <= .001;
+        if (death <= 0 || death > now + 5 || !Object(area, "trackerMeta", out var meta) || !Object(meta, world, out var maps) ||
+            !maps.TryGetProperty(hunt, out var details) || details.ValueKind != JsonValueKind.Array) return null;
+        foreach (var row in details.EnumerateArray())
+        {
+            if (row.ValueKind != JsonValueKind.Object || !row.TryGetProperty("line", out var number) || number.ValueKind != JsonValueKind.Number ||
+                !number.TryGetUInt32(out var line) || line != siteLine) continue;
+            if (!row.TryGetProperty("lastMarkTime", out var mark) || mark.ValueKind == JsonValueKind.Null) return new(death, death);
+            if (mark.ValueKind != JsonValueKind.Number || !mark.TryGetDouble(out var cutoff) || cutoff < 0 || cutoff > now + 5) return null;
+            return new(death, cutoff > 0 ? cutoff : death);
+        }
+        return null;
     }
 
     internal static bool Fresh(double stamp, double now, double latestDeath, int maxAge) =>
         stamp > 0 && stamp >= latestDeath && stamp <= now + 5 && now - stamp < maxAge;
 
-    internal static IReadOnlyList<SpawnMapPoint> MergeBear(SpawnLocation location, IReadOnlyList<SpawnMapPoint> seed,
-        IReadOnlyList<SpawnMapPoint> remaining)
+    // The site's green map matches Nest coordinates to the nearest non-B tracker point.
+    // IDs belong to separate catalogues. An exclusion from either source wins.
+    internal static IReadOnlyList<SpawnMapPoint> MergeNest(IReadOnlyList<SpawnMapPoint> tracker, IReadOnlyList<SpawnMapPoint> nest)
     {
-        if (remaining.Count == 0 || remaining.Any(p => p.World != location.World || p.Territory != location.Territory || p.Instance != location.Instance))
-            return seed;
-        if (seed.Count == 0) return remaining;
-        var projected = new HashSet<int>();
-        foreach (var point in remaining)
+        if (tracker.Count == 0) return nest;
+        if (nest.Count == 0) return tracker;
+        var scope = tracker[0];
+        if (nest.Any(p => p.World != scope.World || p.Territory != scope.Territory || p.Instance != scope.Instance || p.Map != scope.Map))
+            return tracker;
+
+        var result = tracker.ToArray();
+        bool nestOnly = scope.Kind == SpawnPointKind.Candidate;
+        int matched = 0;
+        foreach (var point in nest)
         {
-            var match = seed.FirstOrDefault(s => s.Id == point.Id && s.Map == point.Map &&
-                MathF.Pow(s.X - point.X, 2) + MathF.Pow(s.Y - point.Y, 2) <= .35f * .35f);
-            if (match == null || !projected.Add(match.Id)) return remaining;
+            int best = -1;
+            double distance = .55 * .55;
+            for (int index = 0; index < tracker.Count; index++)
+            {
+                double x = (double)point.X - tracker[index].X;
+                double y = (double)point.Y - tracker[index].Y;
+                double squared = x * x + y * y;
+                if (squared < distance) { best = index; distance = squared; }
+            }
+            if (best < 0) continue;
+            var target = result[best];
+            if (target.Kind == SpawnPointKind.Candidate) matched++;
+            if (target.Kind != SpawnPointKind.Excluded && (point.Kind == SpawnPointKind.Excluded || nestOnly))
+                result[best] = target with { Status = point.Status, Kind = point.Kind };
         }
-        return seed.Select(point => projected.Contains(point.Id)
-            ? point with { Status = "熊站候选", Kind = SpawnPointKind.Remaining }
-            : point with { Status = point.Status + " · 熊站未列，排除未确认", Kind = SpawnPointKind.Candidate }).ToArray();
+        // Without a tracker observation, a changed catalogue must not invent green points.
+        return nestOnly && (matched != tracker.Count || matched != nest.Count) ? nest : result;
     }
 
     internal static IReadOnlyList<SpawnMapPoint> BuildStatic(SpawnLocation location, string en, string map, int[] ids,

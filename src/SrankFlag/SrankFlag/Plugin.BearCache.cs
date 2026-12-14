@@ -55,7 +55,8 @@ public sealed partial class Plugin
                     foreach(var world in hunt.worlds)
                         if(kills.TryGetProperty(hunt.en+"|"+world.world,out var time)&&time.ValueKind==JsonValueKind.Number&&time.TryGetDouble(out double timestamp)&&double.IsFinite(timestamp)&&timestamp>=0)
                         {
-                            world.lastDeath=BearRefreshPolicy.ResolveDeath(world.lastDeath,timestamp,0,authoritative);matched=true;
+                            world.lastDeath = authoritative ? timestamp : Math.Max(world.lastDeath, timestamp);
+                            matched = true;
                             world.isMaint=root.TryGetProperty("maintenance",out var maintenance)&&maintenance.ValueKind==JsonValueKind.Object&&
                                 maintenance.TryGetProperty(hunt.en+"|"+world.world,out var maintTime)&&maintTime.TryGetDouble(out double maintenanceAt)&&maintenanceAt==world.lastDeath;
                         }

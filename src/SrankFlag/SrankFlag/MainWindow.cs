@@ -88,7 +88,9 @@ internal sealed class MainWindow : ResponsiveAddon
 
 	private readonly List<Action?> detailActions = new();
 
-	private readonly NativeRadioOption[] dcButtons = new NativeRadioOption[8];
+	private readonly NativeCheckOption[] dcButtons = new NativeCheckOption[4];
+	private NativeCheckOption? allDcs;
+	private NodeBase[] dcControls = [];
 
 	private ColorImageNode? selRowBg;
 
@@ -130,7 +132,6 @@ internal sealed class MainWindow : ResponsiveAddon
 
 	private bool applyLogged;
 
-	private bool menuOpen;
 	private SortBy? headerFilter;
 	private int filterPage;
 	private readonly NativeCheckOption[] filterItems = new NativeCheckOption[8];
@@ -173,8 +174,6 @@ internal sealed class MainWindow : ResponsiveAddon
 
 	private TextButtonNode? bWorldCurrent;
 
-	private readonly NativeCheckOption[] worldMenuItems = new NativeCheckOption[16];
-
 	private readonly NativeCheckOption[] patchButtons = new NativeCheckOption[7];
 
 	private TextNode? listTitle;
@@ -182,8 +181,6 @@ internal sealed class MainWindow : ResponsiveAddon
 	private TextNode? counts;
 
 	private TextNode? status;
-
-	private TextNode? bManualHint;
 
 	internal bool SuppressClosed;
 
@@ -313,45 +310,30 @@ internal sealed class MainWindow : ResponsiveAddon
 			{
 				actions.StopAll();
 			});
+			// The toolbar and right-click header share the same paged server list.
 			bWorldMenu = B(contentStartPosition, 220f, 26f, "服务器", () =>
-			{
-				menuOpen = !menuOpen;
-				if (lastSnapshot is { } current) Reflow(current);
-			});
+				SetHeaderFilter(headerFilter == SortBy.Server ? null : SortBy.Server));
 			bOnlyOpen = new NativeCheckOption(() =>
 			{
 				actions.ToggleOnlyOpen();
 			});
 			bOnlyOpen.AttachNode(fixedRoot);
 			counts = T(contentStartPosition, 400f, 20f, 11u, "");
-			bManualHint = T(contentStartPosition, 160f, 20f, 11u, "");
-			bManualHint.TextColor = MutedText;
-			bManualHint.IsVisible = false;
 			bWorldAll = B(contentStartPosition, 62f, 22f, "全服", () =>
 			{
 				actions.AllWorlds();
-				menuOpen = false;
+				SetHeaderFilter(null);
 			});
 			bWorldClear = B(contentStartPosition, 62f, 22f, "清空", () =>
 			{
 				actions.ClearWorlds();
-				menuOpen = false;
+				SetHeaderFilter(null);
 			});
 			bWorldCurrent = B(contentStartPosition, 62f, 22f, "本服", () =>
 			{
 				actions.CurrentWorldOnly();
-				menuOpen = false;
+				SetHeaderFilter(null);
 			});
-			for (int i = 0; i < worldMenuItems.Length; i++)
-			{
-				int slot = i;
-				worldMenuItems[i] = new NativeCheckOption(() =>
-				{
-					if (lastSnapshot is { } current && slot < current.Worlds.Count)
-						actions.ToggleWorld(current.Worlds[slot]);
-				}) { IsVisible = false };
-				worldMenuItems[i].AttachNode(fixedRoot);
-			}
 			for (int i = 0; i < patchButtons.Length; i++)
 			{
 				int slot = i;
@@ -363,16 +345,21 @@ internal sealed class MainWindow : ResponsiveAddon
 				patchButtons[i].AttachNode(fixedRoot);
 				WirePatchClick(patchButtons[i], i);
 			}
+			allDcs = new NativeCheckOption(() => actions.SelectDc("ALL"));
+			allDcs.AttachNode(fixedRoot);
 			for (int i = 0; i < dcButtons.Length; i++)
 			{
 				int slot = i;
-				dcButtons[i] = new NativeRadioOption(() =>
+				dcButtons[i] = new NativeCheckOption(() =>
 				{
 					if (lastSnapshot is { } current && slot < current.Dcs.Count)
 						actions.SelectDc(current.Dcs[slot]);
 				}) { IsVisible = false };
 				dcButtons[i].AttachNode(fixedRoot);
 			}
+			var currentDc = B(contentStartPosition, 78, 26, "仅本区", () => actions.SelectDc("CURRENT"));
+			NativeButtonStyle.MiniAction(currentDc, "仅本区", 26, false);
+			dcControls = [allDcs, .. dcButtons, currentDc];
 			listTitle = T(contentStartPosition, 500f, 20f, 12u, "");
 			hintTag = B(contentStartPosition, 86f, 18f, "右键详情", () =>
 			{
@@ -583,13 +570,15 @@ internal sealed class MainWindow : ResponsiveAddon
 		int pages = Math.Max(1, (count + filterItems.Length - 1) / filterItems.Length);
 		filterPage = Math.Clamp(filterPage, 0, pages - 1);
 		if (filterCaption == null || closeFilter == null || previousPage == null || nextPage == null) return y;
+		if (bWorldAll == null || bWorldClear == null || bWorldCurrent == null) return y;
+		bWorldAll.IsVisible = bWorldClear.IsVisible = bWorldCurrent.IsVisible = worlds;
 		filterCaption.IsVisible = closeFilter.IsVisible = open;
 		previousPage.IsVisible = open && filterPage > 0;
 		nextPage.IsVisible = open && filterPage + 1 < pages;
 		if (open)
 		{
 			SetT(filterCaption, $"{(worlds ? "服务器" : "怪名")}筛选 {filterPage + 1}/{pages}");
-			y = Flow(width, y, filterCaption, previousPage, nextPage, closeFilter);
+			y = Flow(width, y, filterCaption, previousPage, nextPage, bWorldAll, bWorldClear, bWorldCurrent, closeFilter);
 		}
 		for (int slot = 0; slot < filterItems.Length; slot++)
 		{
@@ -872,12 +861,15 @@ internal sealed class MainWindow : ResponsiveAddon
 		expandedKey = s.ExpandedKey;
 		selectedKey = s.SelectedKey;
 		showOpenRows = s.OnlyOpen;
-		if (lastSnapshot?.DcSelected != s.DcSelected) SetSearchText(s.Search);
+		if (lastSnapshot?.DcSelected != s.DcSelected)
+		{
+			SetSearchText(s.Search);
+			if (headerFilter == SortBy.Server) filterPage = 0;
+		}
 		try
 		{
 			if (bRefresh != null) NativeButtonStyle.Apply(bRefresh, s.Fetching ? "…" : "刷新", 80, 26, false);
 			bOnlyOpen?.Apply("开闸", s.OnlyOpen, 110);
-			if (bWorldMenu != null) NativeButtonStyle.Apply(bWorldMenu, (menuOpen ? "▾ " : "▸ ") + s.WorldMenuLabel, 230, 26, menuOpen);
 			SetT(counts, s.Counts.Replace(" ", ""));
 			SetT(status, s.Status);
 		}
@@ -979,12 +971,13 @@ internal sealed class MainWindow : ResponsiveAddon
 
 	private void ApplyFilters(MainSnapshot s)
 	{
+		allDcs?.Apply("全区", s.Dcs.Count > 0 && s.SelectedDcs.Count == s.Dcs.Count, 100);
 		for (int i = 0; i < dcButtons.Length; i++)
 		{
 			var button = dcButtons[i];
 			button.IsVisible = i < s.Dcs.Count;
 			if (!button.IsVisible) continue;
-			try { button.Apply(s.Dcs[i], s.Dcs[i] == s.DcSelected, 120); }
+			try { button.Apply(s.Dcs[i], s.SelectedDcs.Contains(s.Dcs[i]), 120); }
 			catch (Exception ex) { button.IsVisible = false; Log("[原生UI] 大区按钮文本失败：" + ex.GetType().Name); }
 		}
 		for (int i = 0; i < patchButtons.Length; i++)
@@ -996,42 +989,25 @@ internal sealed class MainWindow : ResponsiveAddon
 			try { button.Apply(label, i < s.PatchOn.Count && s.PatchOn[i], 90); }
 			catch (Exception ex) { button.IsVisible = false; Log("[原生UI] 版本按钮文本失败：" + ex.GetType().Name); }
 		}
-		for (int i = 0; i < worldMenuItems.Length; i++)
-		{
-			var button = worldMenuItems[i];
-			button.IsVisible = menuOpen && i < s.Worlds.Count;
-			if (!button.IsVisible) continue;
-			try { button.Apply(s.Worlds[i], i < s.WorldOn.Count && s.WorldOn[i], 140, textColor: ServerColors.ForWorld(s.Worlds[i])); }
-			catch (Exception ex) { button.IsVisible = false; Log("[原生UI] 服务器按钮文本失败：" + ex.GetType().Name); }
-		}
 	}
 
 	private float LayoutToolbar(MainSnapshot s, float width)
 	{
-		if (fixedRoot == null || searchInput == null || bManualHint == null || bWorldAll == null ||
-			bWorldClear == null || bWorldCurrent == null || counts == null || listTitle == null || hintTag == null) return 0;
+		if (fixedRoot == null || searchInput == null || counts == null || listTitle == null || hintTag == null) return 0;
 		fixedRoot.Position = Vector2.Zero;
 		float searchWidth = MathF.Floor(Math.Clamp(width * .28f, 90, 180));
 		if (searchInput.Width != searchWidth) searchInput.Width = searchWidth;
 		float y = Flow(width, 0, searchInput, bClearSearch, bRefresh);
 		y = Flow(width, y, bConditions, bHistory, bSettings, bHidden, bWatch, bSpawnAssist, bLegacy);
-		bManualHint.IsVisible = s.NeedsManualRefresh;
-		if (s.NeedsManualRefresh)
-		{
-			bManualHint.String = s.Fetching ? "公开熊站 · 手动加载中…" : "公开熊站 · 点击“刷新”手动加载";
-			bManualHint.Fit(width, 11, true);
-			y = Flow(width, y, bManualHint);
-		}
 		ApplyFilters(s);
-		y = Flow(width, y, dcButtons);
+		y = Flow(width, y, dcControls);
 		y = Flow(width, y, patchButtons);
 		y = Flow(width, y, bAuto, bStop);
+		bool menuOpen = headerFilter == SortBy.Server;
+		if (bWorldMenu != null) NativeButtonStyle.Apply(bWorldMenu, (menuOpen ? "▾ " : "▸ ") + s.WorldMenuLabel, 230, 26, menuOpen);
 		y = Flow(width, y, bOnlyOpen, bWorldMenu);
-		bWorldAll.IsVisible = bWorldClear.IsVisible = bWorldCurrent.IsVisible = menuOpen;
-		if (menuOpen) y = Flow(width, y, bWorldAll, bWorldClear, bWorldCurrent);
 		counts.Fit(width, 11);
 		y = Flow(width, y, counts);
-		if (menuOpen) y = Flow(width, y, worldMenuItems);
 		listTitle.Fit(MathF.Max(120, width - hintTag.Width - 6), 12);
 		y = Flow(width, y, listTitle, hintTag);
 		sortHeaders[0].Position = new Vector2(columns.WorldX, y);

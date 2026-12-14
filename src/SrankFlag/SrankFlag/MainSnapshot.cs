@@ -15,12 +15,12 @@ internal sealed class MainSnapshot
 	internal string Counts = "";
 	internal string SelectedKey = "";
 	internal string ExpandedKey = "";
-	internal bool NeedsManualRefresh;
 	internal int HiddenCount;
 	internal readonly List<string> Worlds = new List<string>();
 	internal readonly List<bool> WorldOn = new List<bool>();
 	internal readonly List<MainHuntFilter> HuntFilters = new();
 	internal readonly List<string> Dcs = new List<string>();
+	internal readonly HashSet<string> SelectedDcs = new();
 	internal string DcSelected = "";
 	internal readonly List<string> PatchKeys = new List<string>();
 	internal readonly List<string> PatchLabels = new List<string>();

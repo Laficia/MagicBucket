@@ -10,12 +10,15 @@ internal sealed record HuntBoard(long ObservedAt, double GeneratedAt, int WorldC
     internal readonly record struct Entry(string Hunt, string World, double SpawnedAt)
     {
         internal bool Expired(long now) => now - SpawnedAt > 20 * 3600;
-        internal bool Killed(double death) => death >= SpawnedAt - 30;
+        internal bool Killed(double death) => death > 0 && death >= SpawnedAt - 90;
     }
 
     // The server rewrites the file only on a new event. A successful re-fetch of
     // an unchanged file confirms connectivity without changing any spawn time.
-    internal bool Current(long now) => ObservedAt > 0 && now - ObservedAt <= 20 * 60 && ObservedAt <= now + 60;
+    internal static bool Recent(double observedAt, long now) =>
+        observedAt > 0 && now - observedAt <= 20 * 60 && observedAt <= now + 60;
+
+    internal bool Current(long now) => Recent(ObservedAt, now);
 
     internal static HuntBoard? Parse(JsonElement root, Func<string, bool> includesWorld, long now)
     {
