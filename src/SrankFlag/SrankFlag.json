@@ -3,8 +3,8 @@
   "Name": "魔法水桶",
   "InternalName": "SrankFlag",
   "AssemblyVersion": "1.2.14.13",
-  "Changelog": "## 四区同屏与主站绿点\n\n- 点击大区名可多选，「全区」查看 28 服，「仅本区」切回角色所在大区。重开插件会保留选择。\n- 四区计时和触发看板统一由 Srank 主站提供，缺少有效计时时显示待确认。\n- 点位图按服务器、分线和轮次合并熊站与雀巢的排除记录，过期点位不参与本轮绿点计算。",
-  "Description": "在同一张看板勾选豆豆柴、陆行鸟、莫古力和猫小胖，按服务器、版本和怪名筛选 S 怪。查看开闸倒计时、天气与时间条件，订阅悬浮窗提醒，打开点位图查看本轮剩余绿点。安装后输入 /水桶 打开。",
+  "Changelog": "",
+  "Description": "支持同时查看多个大区的 S 怪开闸时间，按服务器、版本和怪名筛选。在悬浮窗查看触发条件，点击地图上的剩余点位即可插旗。输入 /水桶 打开看板。",
   "ApplicableVersion": "any",
   "RepoUrl": "https://github.com/Laficia/MagicBucket",
   "Tags": [
@@ -20,6 +20,6 @@
   "LoadSync": false,
   "CanUnloadAsync": false,
   "LoadPriority": 0,
-  "Punchline": "四区同屏查 S 怪开闸时间、触发条件和本轮绿点。",
+  "Punchline": "四区 S 怪开闸计时、条件提醒和绿点地图。",
   "AcceptsFeedback": true
 }
